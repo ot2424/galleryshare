@@ -46,22 +46,17 @@ export async function uploadZipToBunny(galleryId, zipFilePath) {
 }
 
 export async function deleteZipFromBunny(galleryId) {
-  try {
-    const url = `${BUNNY_STORAGE_HOST}/${BUNNY_STORAGE_ZONE}/gallery-zips/${galleryId}.zip`;
+  if (!BUNNY_STORAGE_HOST || !BUNNY_STORAGE_ZONE || !BUNNY_API_KEY) return;
 
-    const res = await fetch(url, {
-      method: "DELETE",
-      headers: { AccessKey: BUNNY_API_KEY }
-    });
+  const url = `${BUNNY_STORAGE_HOST}/${BUNNY_STORAGE_ZONE}/gallery-zips/${galleryId}.zip`;
+  const res = await fetch(url, {
+    method: "DELETE",
+    headers: { AccessKey: BUNNY_API_KEY },
+    signal: AbortSignal.timeout(15_000)
+  });
 
-    if (res.ok) {
-      console.log(`🗑️ [Bunny] ZIP gelöscht: ${galleryId}`);
-    } else {
-      console.warn(`⚠️ Bunny Delete fehlgeschlagen: ${res.status}`);
-    }
-
-  } catch (err) {
-    console.error(`❌ Bunny Delete Error für ${galleryId}:`, err);
+  if (!res.ok && res.status !== 404) {
+    throw new Error(`Bunny-ZIP konnte nicht gelöscht werden (HTTP ${res.status})`);
   }
 }
 

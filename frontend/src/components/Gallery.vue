@@ -197,7 +197,7 @@ function openMedia(file) {
   })
 }
 
-const sortOrder = ref('upload')
+const sortOrder = ref('name-asc')
 const sortedFiles = computed(() => sortGalleryFiles(files.value, sortOrder.value))
 
 const updateTimeDisplay = (ms) => {

@@ -405,10 +405,13 @@ const deleteGallery = async (id) => {
   deleting.value = { ...deleting.value, [id]: true }
   try {
     const res = await fetch(`/api/admin/gallery/${id}`, { method: 'DELETE' })
-    if (!res.ok) throw new Error('Fehler beim Löschen')
+    if (!res.ok) {
+      const result = await res.json().catch(() => null)
+      throw new Error(result?.error || 'Fehler beim Löschen')
+    }
     galleries.value = galleries.value.filter((g) => g.id !== id)
   } catch (err) {
-    alert('Fehler beim Löschen')
+    alert(err.message || 'Fehler beim Löschen')
   } finally {
     deleting.value = { ...deleting.value, [id]: false }
   }

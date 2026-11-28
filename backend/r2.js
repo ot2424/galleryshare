@@ -71,6 +71,26 @@ export async function deleteFromR2(key) {
   console.log(`🗑️ [R2] Objekt gelöscht: ${key}`);
 }
 
+export function galleryZipKey(galleryId) {
+  return `gallery-zips/${galleryId}.zip`;
+}
+
+export async function deleteR2Objects(keys) {
+  const uniqueKeys = [...new Set(keys.filter(Boolean))];
+  for (let offset = 0; offset < uniqueKeys.length; offset += 1000) {
+    const { Errors } = await r2.send(new DeleteObjectsCommand({
+      Bucket: R2_BUCKET,
+      Delete: {
+        Objects: uniqueKeys.slice(offset, offset + 1000).map(Key => ({ Key })),
+        Quiet: true
+      }
+    }), { abortSignal: AbortSignal.timeout(30_000) });
+    if (Errors?.length) {
+      throw new Error(`R2-Löschung fehlgeschlagen: ${Errors.map(({ Key, Code }) => `${Key} (${Code})`).join(", ")}`);
+    }
+  }
+}
+
 // -----------------------------
 // (Optional) klassischer Upload-Stream, falls noch wo genutzt wird
 // -----------------------------

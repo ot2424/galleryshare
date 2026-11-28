@@ -4,7 +4,8 @@ import cors from "cors";
 import "./env.js";
 import initDb from "./database.js";
 import uploadStreamRouter from "./uploadStreamRouter.js";
-import fs from "fs";
+import { rm } from "node:fs/promises";
+import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { beginMultipart, signMultipartPart, finishMultipart, cancelMultipart } from "./r2.js";
 import { openZipDownload } from "./zipDownload.js";
@@ -14,7 +15,8 @@ import { ensurePreview, isPreviewImage } from "./mediaPreview.js";
 import { isVideo, videoPreviews } from "./videoPreview.js";
 import { sortGalleryFiles } from "../frontend/src/lib/gallerySort.js";
 import {
-  deleteFromR2,
+  deleteR2Objects,
+  galleryZipKey,
   getSignedR2Url,
   getR2UploadUrl,
   deleteAllFromR2
@@ -427,50 +429,31 @@ app.post("/api/register-file", async (req, res) => {
     }
   });
 
-  //-------------------------------------------------
-  // NUKE - Alles Löschen
-  // -------------------------------------------------
   app.delete("/api/admin/gallery/:id", async (req, res) => {
-  const { id } = req.params;
+    const { id } = req.params;
+    if (!/^[A-Za-z0-9_-]+$/.test(id)) return res.sendStatus(400);
 
-  try {
-    const files = await db.all(`SELECT * FROM files WHERE galleryId = ?`, [id]);
-
-    // R2 löschen
-    for (const f of files) {
-      try { await deleteFromR2(f.filename); } catch (_) {}
-      if (f.preview) {
-        try { await deleteFromR2(f.preview); } catch (_) {}
-      }
-      // wenn du thumbnails speicherst:
-      if (f.thumbnail) {
-        try { await deleteFromR2(f.thumbnail); } catch (_) {}
-      }
-    }
-
-    // Bunny ZIP löschen
-    try { await deleteZipFromBunny(id); } catch (_) {}
-
-    // lokale temp löschen (optional aber sinnvoll)
     try {
-      const p = `/root/PhotoShare/backend/temp/${id}`;
-      fs.rmSync(p, { recursive: true, force: true });
-    } catch (_) {}
+      const files = await db.all(
+        "SELECT filename, preview, thumbnail FROM files WHERE galleryId = ?", [id]
+      );
+      const mediaKeys = files.flatMap(file => [file.filename, file.preview, file.thumbnail]);
+      await deleteR2Objects([galleryZipKey(id), ...mediaKeys]);
+      await deleteZipFromBunny(id);
 
-    // DB löschen
-    await db.run(`DELETE FROM files WHERE galleryId = ?`, [id]);
-    await db.run(`DELETE FROM galleries WHERE id = ?`, [id]);
+      const uploadTempDir = process.env.UPLOAD_TEMP_DIR || path.join(process.cwd(), "temp");
+      await rm(path.join(uploadTempDir, id), { recursive: true, force: true });
 
-    res.json({ success: true });
-  } catch (err) {
-    console.error("❌ Fehler beim Löschen:", err);
-    res.status(500).json({ error: "Internal error" });
-  }
-});
+      await db.run("DELETE FROM files WHERE galleryId = ?", [id]);
+      await db.run("DELETE FROM galleries WHERE id = ?", [id]);
 
-  // ------------------------------------------------------
-  // ADMIN – GALERIE LÖSCHEN
-  // ------------------------------------------------------
+      res.json({ success: true });
+    } catch (err) {
+      console.error(`Fehler beim Löschen der Galerie ${id}:`, err);
+      res.status(500).json({ error: "Die Galerie konnte nicht vollständig gelöscht werden. Bitte erneut versuchen." });
+    }
+  });
+
   app.post("/api/admin/nuke", async (req, res) => {
   try {
     const secret = req.headers["x-admin-secret"];
