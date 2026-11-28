@@ -7,5 +7,13 @@ module.exports = {
     instances: 1,
     autorestart: true,
     restart_delay: 5000
+  }, {
+    name: "galleryshare-zip-worker",
+    cwd: __dirname,
+    script: "./zipWorker.js",
+    env: { NODE_ENV: "production" },
+    instances: 1,
+    autorestart: true,
+    restart_delay: 5000
   }]
 };

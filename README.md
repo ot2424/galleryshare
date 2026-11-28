@@ -23,7 +23,7 @@ Diese README ist der Einstieg für Menschen und Codex ohne bisherigen Chat-Konte
 | Metadaten | SQLite, Tabellenanlage und kleine Schemaanpassung beim Start | `backend/database.js` |
 | Originale und Vorschaubilder | Cloudflare R2 über S3-SDK; signierte URLs | `backend/r2.js` |
 | ZIP-Erstellung | Hintergrundaufgabe im selben Node-Prozess, Archiver, lokale ZIP-Datei | `backend/createZipInBackground.js` |
-| ZIP-Speicher und Auslieferung | Bunny Storage und Bunny CDN | `backend/bunny.js` |
+| ZIP-Speicher und Auslieferung | Cloudflare R2, für bestehende ZIPs auch Bunny | `backend/r2.js`, `backend/zipDownload.js` |
 | Alternativer Backend-Upload | Multipart mit Busboy, lokale Zwischenablage, Sharp-Thumbnails | `backend/uploadStreamRouter.js` |
 | Separater ZIP-Worker | Alternative ZIP-Erstellung in Cloudflare mit Ablage in R2 | `R2/zip-worker/src/index.js` |
 
@@ -46,23 +46,23 @@ Dateien mit Namen wie `Backup`, `copy`, `.save`, `index2.js`, `Gallery.vue22` so
 ### Galerie erstellen und Dateien hochladen
 
 1. `AdminDashboard.vue` erstellt über `POST /api/create-gallery` einen SQLite-Eintrag. Die ID wird aus `Date.now()` gebildet; `expiresAt` liegt 48 Stunden nach Erstellung.
-2. Für jede Datei fordert der Browser über `POST /api/get-upload-url` eine signierte R2-PUT-URL an.
-3. Der Browser lädt die Datei direkt mit `PUT` nach R2. Der aktuelle Client verarbeitet bis zu drei Dateien parallel. Dateien ab 64 MiB werden in 64-MiB-Teilen mit bis zu drei gleichzeitigen Teilübertragungen über alle großen Dateien hochgeladen; fehlgeschlagene Teile werden bis zu dreimal versucht. Abbruch räumt Multipart-Uploads nach Möglichkeit auf. Ein Neuladen der Seite setzt den Upload nicht fort.
-4. `POST /api/register-file` speichert den R2-Schlüssel und Originalnamen in SQLite.
-5. Nach den Uploads startet `POST /api/finalize-gallery` die ZIP-Erstellung im Hintergrund.
+2. Kleine Dateien nutzen eine signierte R2-PUT-URL. Ab 64 MiB verwendet der Browser Multipart mit 64-MiB-Teilen. Alle PUTs teilen sich drei Verbindungen. Vorübergehende Fehler führen zu bis zu zwei Wiederholungen pro Übertragung.
+3. Der Browser speichert die Galerie-ID und Upload-Referenzen lokal. Nach Pause oder Neuladen lassen sich die gleichen Originaldateien erneut auswählen. R2 liefert die bestätigten Multipart-Teile. Der Browser überträgt nur fehlende Teile und überspringt bereits registrierte Dateien. Der Fortschritt zeigt die effektiv übertragenen Mbit/s. Die Browserkonsole protokolliert die Dauer, wiederverwendete Bytes, Wartezeiten und Wiederholungen eines abgeschlossenen Versuchs.
+4. `POST /api/register-file` speichert den R2-Schlüssel und Originalnamen in SQLite. Wiederholte Registrierungen desselben Schlüssels erzeugen keinen zusätzlichen Eintrag.
+5. `POST /api/finalize-gallery` prüft die erwartete Dateizahl und reiht die fertige Galerie dauerhaft zur ZIP-Erstellung ein.
 
 **Der aktuelle Admin-Upload verwendet nicht `/api/upload/:galleryId`.** Diese zusätzliche Multipart-Route speichert Dateien zuerst unter `backend/temp/<galleryId>`, erzeugt nach Möglichkeit 400 Pixel breite JPEG-Vorschaubilder und lädt beides nach R2. Für direkt hochgeladene Bilder erzeugt `mediaPreview.js` beim ersten Vorschauzugriff ein JPEG mit maximal 480 Pixeln und eine Ansicht mit maximal 1600 Pixeln. Beide Varianten werden in R2 gespeichert und in SQLite registriert; bestehende Galerien benötigen keinen erneuten Upload. Die erste Erzeugung benötigt einen Abruf des Originals. Nicht unterstützte Bildformate fallen auf das Original zurück.
 
 ### ZIP erstellen und Galerie öffnen
 
-1. `createZipInBackground.js` verarbeitet jeweils einen Galerie-Job und liest die registrierten Originaldateien als Streams aus R2.
-2. Archiver schreibt `/tmp/gallery-<galleryId>.zip` ohne Kompression (`store: true`) mit explizitem ZIP64, auch für Archive über 4 GiB.
-3. Das ZIP wird in Bunny Storage unter `gallery-zips/<galleryId>.zip` hochgeladen.
-4. Die Datenbank erhält `zipReady = 1` und `zipProgress = 100`; das lokale ZIP wird entfernt.
+1. `zipWorker.js` verarbeitet in einem eigenen PM2-Prozess jeweils eine eingereihte Galerie. Offene Jobs bleiben in SQLite und starten nach einem Prozessneustart erneut. Fehlversuche werden nach 15 Sekunden, 60 Sekunden und 5 Minuten wiederholt.
+2. `createZipInBackground.js` liest die registrierten Originaldateien als Streams aus R2. Archiver erzeugt daraus einen ZIP64-Stream ohne Kompression (`store: true`).
+3. Der Stream wird direkt per Multipart-Upload in R2 unter `gallery-zips/<galleryId>.zip` gespeichert.
+4. Die Datenbank erhält `zipReady = 1` und `zipProgress = 100` nach abgeschlossenem R2-Upload.
 5. Gäste öffnen `/gallery/<galleryId>`. Die API liefert Metadaten und zeitlich begrenzte R2-GET-URLs; deren Laufzeit bis zum Galerieablauf reicht. Die API liefert Vorschau-URLs; die Originaldatei bleibt für Downloads erhalten. Video-Vorschaubilder und browserkompatible MP4-Ansichten werden nach Registrierung im Hintergrund erzeugt und in R2 gecacht. Der Browser lädt Videodaten erst beim Öffnen der aktiven Video-Folie im gemeinsamen Fancybox-Viewer, ohne Autoplay. Für bestehende Galerien werden fehlende Varianten bei Bedarf erzeugt.
-6. Die Galerie fragt `/api/zip-progress/:id` ab. `/api/download-zip/:id` liefert bei fertigem ZIP die eigene Route `/api/download-zip/:id/file`. Diese prüft die ZIP-Signatur und streamt das Bunny-ZIP mit Download-Headern zum Browser, einschließlich Range-Anfragen. Bei einer fehlerhaften CDN-Antwort wird der authentifizierte Bunny-Storage-Abruf versucht. Schon die URL-Abfrage prüft die ersten Bytes, damit Fehlermeldungen in der Galerie erscheinen und nicht als ZIP gespeichert werden. Bei `zipError` bietet die Galerie über `POST /api/retry-zip/:id` einen neuen Versuch an.
+6. Die Galerie fragt `/api/zip-progress/:id` ab. `/api/download-zip/:id` prüft die ZIP-Signatur und liefert für R2-Archive eine signierte URL, die bis zum Galerieablauf gültig ist. Der Browser lädt direkt bei R2 und kann HTTP-Range nutzen. Ältere Bunny-Archive bleiben über die bisherige Downloadroute verfügbar. Bei `zipError` bietet die Galerie über `POST /api/retry-zip/:id` einen neuen Versuch an. Einzelne Originale sind unabhängig vom ZIP-Status verfügbar.
 
-Der Cloudflare-Worker unter `R2/zip-worker` ist eine separate Alternative: Er nimmt `?id=...` an und erzeugt/speichert ZIPs in R2. Er ist nicht in den oben beschriebenen Backend-/Bunny-Ablauf eingebunden und wird für den normalen Start nicht benötigt. Nicht ohne Prüfung deployen: Die Wrangler-Konfiguration enthält bereits Bucket-Namen; der Worker puffert Daten im Speicher und berücksichtigt keine weitere List-Paginierung.
+Der Cloudflare-Worker unter `R2/zip-worker` ist eine separate Alternative: Er nimmt `?id=...` an und erzeugt/speichert ZIPs in R2. Er ist nicht in den oben beschriebenen Backend-Ablauf eingebunden und wird für den normalen Start nicht benötigt. Nicht ohne Prüfung deployen: Die Wrangler-Konfiguration enthält bereits Bucket-Namen; der Worker puffert Daten im Speicher und berücksichtigt keine weitere List-Paginierung.
 
 ## Von null starten
 
@@ -71,7 +71,7 @@ Der Cloudflare-Worker unter `R2/zip-worker` ist eine separate Alternative: Er ni
 - Node.js mit Unterstützung für `--env-file` (mindestens 20.6; lokal wurde 20.20.2 verwendet) und npm.
 - Linux für den vollständigen Ablauf mit den vorhandenen festen Dateipfaden.
 - FFmpeg mit `libx264` und AAC, beispielsweise `apt install ffmpeg` unter Ubuntu. Ohne FFmpeg sind Video-Vorschauen nicht verfügbar.
-- Für echte Uploads und Downloads: R2-Bucket mit passenden Zugangsdaten sowie Bunny Storage/CDN.
+- Für echte Uploads und Downloads: R2-Bucket mit passenden Zugangsdaten. Bestehende Bunny-Archive benötigen weiterhin Bunny-Zugangsdaten.
 - Schreibrechte für das Backend-Arbeitsverzeichnis, `backend/temp` und `/tmp`; ausreichend Platz für Upload-Zwischendateien und ZIPs.
 
 ```bash
@@ -120,7 +120,6 @@ Vorlage: `backend/.env.example`. Keine realen Werte in Git speichern oder in Log
 | `UPLOAD_PROCESS_CONCURRENCY` | Optional, Standard `3`; nur für die Multipart-Backend-Route |
 | `FFMPEG_PATH` | FFmpeg-Binary, Standard `ffmpeg` |
 | `MEDIA_TEMP_DIR` | Vorhandenes Verzeichnis für temporäre MP4s, Standard System-Temp |
-| `ZIP_TEMP_DIR` | Vorhandenes Verzeichnis für temporäre ZIPs, Standard `/tmp` |
 | `ZIP_PROGRESS_STEPS` | Optional, Standard `12`; Abstufung der ZIP-Fortschrittsmeldungen |
 
 Die beiden optionalen Variablen sind nicht in der Vorlage enthalten. Für direkte Browser-Uploads muss die R2-CORS-Konfiguration den verwendeten Frontend-Origin, `PUT` und den `Content-Type`-Header zulassen und `ETag` über `ExposeHeaders` freigeben; Medienzugriffe entsprechend berücksichtigen. Express-CORS ersetzt die Bucket-CORS-Konfiguration nicht.
@@ -134,7 +133,7 @@ npm run build
 
 Die Ausgabe liegt in `frontend/dist`. Das Express-Backend liefert diese Dateien nicht selbst aus. Für einen Linux-Produktionsbetrieb muss ein Webserver das Frontend bereitstellen, bei Vue-Routen auf `index.html` zurückfallen und `/api` an das Backend weiterleiten. Die konkrete Konfiguration des ehemaligen Servers ist nicht enthalten.
 
-`backend/ecosystem.config.cjs` startet `galleryshare-api` mit festem Arbeitsverzeichnis, Port 3000 und der zentralen Root-`.env`. Falls PM2 installiert ist, aus `backend/` starten:
+`backend/ecosystem.config.cjs` startet `galleryshare-api` auf Port 3000 und `galleryshare-zip-worker` als einzelnen Hintergrundprozess. Beide verwenden dasselbe Arbeitsverzeichnis mit SQLite und die zentrale Root-`.env`. Falls PM2 installiert ist, aus `backend/` starten:
 
 ```bash
 pm2 start ecosystem.config.cjs
@@ -149,17 +148,18 @@ Alle Pfade beginnen mit `/api`. Maßgeblich ist `backend/index.js`; Request-Feld
 | Methode / Pfad | Eingabe / Aufgabe |
 | --- | --- |
 | `POST /login` | `{ username, password }`; liefert Erfolg oder 401 |
-| `POST /create-gallery` | `{ name }`; liefert `galleryId` |
+| `POST /create-gallery` | `{ name }`; liefert `galleryId` und `expiresAt` |
 | `POST /get-upload-url` | `{ galleryId, filename, contentType }`; liefert `key`, `uploadUrl` |
-| `POST /multipart/:action` | Aktionen `start`, `part`, `complete`, `abort`; direkte R2-Teilstück-Uploads |
+| `POST /multipart/:action` | Aktionen `start`, `status`, `part`, `complete`, `abort`; direkte R2-Teilstück-Uploads |
 | `GET /video-status/:galleryId/:fileId` | Startet fehlende MP4-Aufbereitung, liefert `processing`, `ready` mit URL oder `error` |
 | `POST /register-file` | `{ galleryId, key, originalname, sizeBytes }`; registriert Metadaten |
 | `POST /upload/:galleryId` | Alternativer Multipart-Upload über den Server |
-| `POST /finalize-gallery` | `{ galleryId }`; startet ZIP-Erstellung |
+| `POST /finalize-gallery` | `{ galleryId, fileCount }`; reiht ZIP-Job ein |
 | `GET /gallery/:id` | Galerie und Dateien mit signierten URLs; 404 bei unbekannter, 410 bei abgelaufener Galerie |
 | `GET /zip-progress/:id` | `zipProgress`, `zipReady`, `zipError` |
-| `GET /download-zip/:id` | Liefert bei fertigem ZIP `{ url }` zur eigenen Downloadroute |
-| `GET /download-zip/:id/file` | Streamt das ZIP von Bunny mit Download-Headern |
+| `GET /download-zip/:id` | Liefert bei fertigem ZIP `{ url }` für R2 oder die bisherige Downloadroute |
+| `GET /gallery/:id/original/:fileId` | Leitet auf einen signierten R2-Download für das Original um |
+| `GET /download-zip/:id/file` | Streamt das ZIP aus dem Objektspeicher mit Download-Headern |
 | `POST /retry-zip/:id` | Startet einen fehlgeschlagenen ZIP-Job erneut |
 | `GET /media/:galleryId/:fileId/:variant` | Erzeugt/cachet Bildvarianten und Video-Poster (`thumbnail`, `preview`) und leitet auf R2 um |
 | `GET /admin/galleries` | Alle Galerien einschließlich Dateimetadaten |
@@ -176,18 +176,18 @@ Der letzte Endpunkt ist destruktiv und kein Test- oder Health-Endpunkt.
 - `files`: `id`, `galleryId`, `filename` (R2-Schlüssel), `originalname`, `downloads`, `sizeBytes`, `thumbnail` und `preview` (optionale R2-Schlüssel).
 - Zeitwerte sind Unix-Zeit in Millisekunden. Statusfelder sind numerische Flags.
 - Indizes beschleunigen die Suche nach Galerie und Sortierung nach Originalname.
-- Für ältere Datenbanken wird eine fehlende `thumbnail`-Spalte ergänzt. Es gibt kein allgemeines Migrationstool.
+- Fehlende Spalten für Dateimetadaten und ZIP-Wiederholungen werden beim Start in SQLite ergänzt.
 - Obwohl `foreign_keys` aktiviert wird, definiert das aktuelle Schema keine Foreign-Key-Beziehung für `galleryId`.
 
 ## Bekannte Einschränkungen und offene Arbeit
 
-Diese Punkte beschreiben den importierten Stand; sie sind durch diese README nicht behoben:
+Die folgenden Einschränkungen gelten weiterhin.
 
 1. **Authentifizierung:** Login erzeugt keine serverseitige Sitzung und kein Token. Der Router prüft nur `localStorage.auth`. Die meisten schreibenden und administrativen Backend-Endpunkte haben keine Authentifizierungs-Middleware. Vor öffentlichem produktivem Betrieb ist eine serverseitige Zugriffskontrolle erforderlich.
 2. **Ablaufzeit:** `/gallery/:id` prüft `expiresAt`; ZIP-Downloads und Vorschauzugriffe prüfen ebenfalls den Ablauf; der ZIP-Fortschritt prüft ihn nicht. Es gibt keinen implementierten automatischen Aufräumjob für abgelaufene Medien. 48 Stunden bedeuten daher keine garantierte Löschung oder vollständige Zugriffssperre.
 3. **Galerie löschen:** Fehler beim Löschen von Cloud-Objekten werden teilweise abgefangen; Cloud-Dateien können bei Dienstausfällen erhalten bleiben.
-4. **Upload-Konsistenz:** R2-Upload und SQLite-Registrierung sind separate Schritte. Abbrüche/Fehler können verwaiste Objekte oder unvollständige Galerien hinterlassen. Dateinamen, Schlüssel und Galeriezugehörigkeit benötigen zusätzliche Validierung; wiederholte Namen können dieselben R2-Schlüssel adressieren.
-5. **ZIP-Jobs:** Hintergrundarbeit läuft im API-Prozess ohne dauerhafte Queue oder Wiederaufnahme nach Neustart. Stream-Fehler setzen `zipError`; temporäre ZIPs werden auch bei Fehlern bereinigt. Gleichzeitige Jobs derselben Galerie werden zusammengefasst. Fortschritt basiert auf fertig geschriebenen Dateien, nicht auf übertragenen Bytes.
+4. **Upload-Konsistenz:** R2-Upload und SQLite-Registrierung laufen in getrennten Schritten. Beim Fortsetzen kann der Browser einen bestätigten R2-Upload erneut registrieren. Dauerhaft aufgegebene Uploads können Objekte oder unvollständige Galerien hinterlassen.
+5. **ZIP-Jobs:** Der separate Worker arbeitet jeweils eine Galerie ab. Bei einem Neustart erzeugt er ein unterbrochenes Archiv erneut ab dem ersten Eintrag. Der Fortschritt orientiert sich an geschriebenen Bytes, sofern Dateigrößen vorliegen.
 6. **Lokale Zwischenablage:** Die Multipart-Upload-Route räumt erfolgreich gespeicherte lokale Dateien nicht generell nach Abschluss auf. Speicherbedarf und Bereinigung müssen eingeplant werden.
 7. **Externe Dienste:** QR-Codes werden über `api.qrserver.com` erzeugt; dabei wird der Galerielink an diesen Dienst übergeben. Die Startseite lädt Bilder von Pexels. Bei Datenschutz-/Offline-Anforderungen berücksichtigen.
 8. **Alte Varianten:** Backup-Dateien und der separate Worker sind nicht als vollständiger unterstützter Funktionsumfang getestet.
@@ -228,7 +228,7 @@ Für einen vollständigen Funktionstest separate Test-Buckets/Storage-Zonen konf
 
 1. Diese README lesen, danach `git status`, aktuelle Branch-/Remote-Zuordnung und vorhandene lokale Änderungen prüfen. Ein anderer Checkout kann weiterhin auf das alte Repository zeigen.
 2. Einstiegspunkte lesen: `backend/index.js`, `backend/database.js`, `frontend/src/router.js`; anschließend nur die für die Aufgabe relevanten Module und Komponenten.
-3. Für Upload-Aufgaben zuerst den direkten Browser-R2-Ablauf verstehen; Multipart-Upload und Worker nicht versehentlich als aktiven Standard behandeln.
+3. Für Upload-Aufgaben den direkten Browser-R2-Ablauf mit den Multipart-Endpunkten und dem separaten ZIP-Worker prüfen.
 4. Linux-Pfade und bestehende Architektur sind beabsichtigter Ausgangspunkt. Keine stillschweigende Migration, keinen Austausch der Datenbank und keinen Worker-Deploy als Nebenwirkung einer kleinen Änderung durchführen.
 5. `.env`, echte Zugangsdaten, SQLite-Dateien samt `-wal`/`-shm`, `backend/db.json`, Uploads und Build-Ausgaben bleiben außerhalb von Git. Konfiguration über `.env.example` dokumentieren.
 6. Vorhandene Nutzeränderungen erhalten. Historische Varianten nur ändern, wenn die Aufgabe sie betrifft. Keine Annahme treffen, dass der Stand des alten GitHub-Repositories oder Servers automatisch die neue Quelle der Wahrheit ist.
@@ -253,7 +253,7 @@ Für eine 20-GB-Galerie mindestens 40 GB freie lokale Platte als Ausgangsreserve
 vorsehen; bei sehr langen Videos oder zusätzlichem Multipart-Backend-Upload mehr.
 ZIP-Erstellung prüft den freien Platz anhand registrierter `sizeBytes` plus 1 GiB
 Reserve. Alte Dateien ohne Größenangabe werden dabei nicht vollständig erfasst.
-R2 benötigt Platz für Originale, Poster und MP4s; Bunny zusätzlich für das ZIP.
+R2 speichert Originale, Poster, MP4s und neue ZIPs.
 ZIP-Jobs bleiben im API-Prozess ohne dauerhafte Queue; nach einem Neustart muss
 die Aufbereitung bei Bedarf erneut angestoßen werden. Ein echter Lasttest mit
 20 GB und Produktionsdiensten ist noch erforderlich; die lokalen Tests simulieren
@@ -278,8 +278,7 @@ Origins und Regeln erhalten):
 Siehe [Cloudflare Multipart-Uploads](https://developers.cloudflare.com/r2/objects/upload-objects/),
 [Cloudflare CORS](https://developers.cloudflare.com/r2/buckets/cors/) und
 [FFmpeg MOV/MP4-Optionen](https://ffmpeg.org/ffmpeg-formats.html#mov_002fmp4_002fismv).
-Unvollständige Multipart-Uploads durch Browser-Abstürze sollten zusätzlich über
-R2-Lifecycle-Regeln bereinigt werden. Die clientseitige Bereinigung ist best effort.
+Unterbrochene Multipart-Uploads bleiben für die Fortsetzung erhalten. R2-Lifecycle-Regeln können dauerhaft aufgegebene Uploads bereinigen.
 
 Bilder und Videos öffnen denselben Fancybox-Viewer, einschließlich Swipe,
 Diashow und Download der Originaldatei. Der Viewer enthält die vollständige
@@ -302,7 +301,7 @@ sortieren. Fehlen alle Datumsangaben, folgen die Dateien am Ende in natürlicher
 Namensreihenfolge. Das EXIF-Aufnahmedatum wird derzeit nicht ausgelesen.
 
 ZIP-Downloadfehler werden vor dem Setzen der Download-Header geprüft.
-Liefert auch Bunny Storage ein fehlendes oder offensichtlich ungültiges ZIP,
+Liefern die konfigurierten Speicherquellen kein gültiges ZIP,
 wird `zipError` gesetzt; die Galerie bietet „ZIP erneut erstellen“ an.
 Vorübergehende Verbindungsfehler setzen diesen Status nicht. Die Prüfung
 kontrolliert die Signatur und Antwort-Header, nicht die CRC aller ZIP-Einträge.

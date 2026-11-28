@@ -1,5 +1,6 @@
 import { Readable } from 'node:stream';
 import fetch from 'node-fetch';
+import { galleryZipKey, getSignedR2Url } from './r2.js';
 import { getBunnyZipSources } from './bunny.js';
 
 export class ZipDownloadError extends Error {
@@ -51,13 +52,19 @@ async function validateStart(response) {
   return { status: response.status, headers: response.headers, body };
 }
 
-export function createZipDownload({ request = fetch, sources = getBunnyZipSources } = {}) {
+async function getZipSources(galleryId) {
+  const url = await getSignedR2Url(galleryZipKey(galleryId), 300);
+  return [{ url, headers: {}, r2: true }, ...getBunnyZipSources(galleryId)];
+}
+
+export function createZipDownload({ request = fetch, sources = getZipSources } = {}) {
   return async (galleryId, { signal, range } = {}) => {
     if (range && !/^bytes=(\d+-\d*|-\d+)$/.test(range)) {
       throw new ZipDownloadError('Ungültiger Download-Bereich.', { status: 416 });
     }
     let failure;
-    for (const source of sources(galleryId)) {
+    let transientFailure;
+    for (const source of await sources(galleryId)) {
       let response;
       try {
         const headers = { ...source.headers };
@@ -86,14 +93,15 @@ export function createZipDownload({ request = fetch, sources = getBunnyZipSource
           }
           return response;
         }
-        return await validateStart(response);
+        return { ...await validateStart(response), r2: source.r2 };
       } catch (error) {
         response?.body?.destroy();
         if (signal?.aborted || error.status === 416) throw error;
         failure = error instanceof ZipDownloadError ? error : new ZipDownloadError('ZIP-Speicher momentan nicht erreichbar.');
+        if (!failure.rebuild) transientFailure = failure;
       }
     }
-    throw failure || new ZipDownloadError('ZIP-Speicher nicht konfiguriert.');
+    throw transientFailure || failure || new ZipDownloadError('ZIP-Speicher nicht konfiguriert.');
   };
 }
 

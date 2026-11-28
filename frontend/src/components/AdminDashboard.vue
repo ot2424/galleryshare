@@ -120,8 +120,13 @@
         </div>
 
         <div class="mt-6 space-y-5">
+          <p v-if="pendingUpload" class="text-sm text-[var(--muted)]">
+            Der Upload für „{{ pendingUpload.name }}“ ist gespeichert. Wähle dieselben Originaldateien, um fortzufahren.
+          </p>
+          <p v-if="uploadError" role="alert" class="text-sm text-red-700">{{ uploadError }}</p>
           <input
             v-model="newGalleryName"
+            :disabled="uploading || !!pendingUpload"
             placeholder="Galerietitel"
             class="field-input"
           />
@@ -129,6 +134,7 @@
           <button
             class="flex min-h-[12rem] w-full flex-col items-center justify-center rounded-[1.75rem] border border-dashed border-[rgba(111,78,55,0.26)] bg-[rgba(255,251,247,0.72)] px-6 text-center transition hover:border-[rgba(185,122,69,0.55)] hover:bg-white"
             @click="fileInput?.click()"
+            :disabled="uploading"
             type="button"
           >
             <span class="text-lg font-semibold text-[var(--ink)]">Dateien ziehen oder auswählen</span>
@@ -166,7 +172,7 @@
             class="secondary-button text-red-700"
             @click="cancelUpload"
           >
-            Upload abbrechen
+            Upload pausieren
           </button>
           <button
             v-if="!uploading"
@@ -180,7 +186,7 @@
             @click="createGallery"
             :disabled="uploading || files.length === 0"
           >
-            {{ uploading ? 'Upload läuft...' : 'Galerie hochladen' }}
+            {{ uploading ? 'Upload läuft …' : pendingUpload ? 'Upload fortsetzen' : 'Galerie hochladen' }}
           </button>
         </div>
       </div>
@@ -209,7 +215,8 @@
 </template>
 
 <script setup>
-import { uploadMultipart } from '../lib/upload.js'
+import { uploadMultipart, uploadDirect } from '../lib/upload.js'
+import { loadUploadSession, saveUploadSession, clearUploadSession, fileIdentity, matchUploadFiles } from '../lib/uploadSession.js'
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
@@ -228,6 +235,8 @@ const shareUrl = ref('')
 const qrCodeUrl = ref('')
 const router = useRouter()
 const uploadAbortController = ref(null)
+const pendingUpload = ref(null)
+const uploadError = ref('')
 const DIRECT_UPLOAD_CONCURRENCY = 3
 
 const fetchGalleries = async () => {
@@ -250,7 +259,7 @@ const handleFiles = (e) => {
 }
 
 const handleDrop = (e) => {
-  if (e.dataTransfer?.files?.length) {
+  if (!uploading.value && e.dataTransfer?.files?.length) {
     files.value = Array.from(e.dataTransfer.files)
   }
 }
@@ -260,137 +269,133 @@ const totalSize = computed(() => {
   return (totalBytes / 1024 / 1024).toFixed(2)
 })
 
-const updateUploadProgress = (uploadedBytes, totalBytes, startTime) => {
-  uploadProgress.value = totalBytes ? Math.round((uploadedBytes / totalBytes) * 100) : 0
+const updateUploadProgress = (uploadedBytes, totalBytes, startTime, recoveredBytes) => {
+  uploadProgress.value = totalBytes ? Math.min(99, Math.floor(uploadedBytes / totalBytes * 100)) : 0
+
+  if (uploadedBytes >= totalBytes) {
+    remainingTime.value = 'Dateien werden bestätigt …'
+    return
+  }
 
   const elapsed = (Date.now() - startTime) / 1000
-  if (elapsed > 0 && uploadedBytes > 0) {
-    const bytesPerSecond = uploadedBytes / elapsed
+  if (elapsed > 0 && uploadedBytes > recoveredBytes) {
+    const bytesPerSecond = (uploadedBytes - recoveredBytes) / elapsed
     const remainingBytes = Math.max(0, totalBytes - uploadedBytes)
     const eta = remainingBytes / bytesPerSecond
-    remainingTime.value = `Noch ${formatRemainingTime(eta)}`
+    remainingTime.value = `Noch ${formatRemainingTime(eta)} · ${(bytesPerSecond * 8 / 1e6).toFixed(1)} Mbit/s`
   } else {
     remainingTime.value = 'Upload läuft...'
   }
 }
 
-const createGallery = async () => {
-  if (!files.value.length) {
-    alert('Bitte Dateien auswählen')
-    return
-  }
-
-  uploading.value = true
-  uploadProgress.value = 0
-  remainingTime.value = 'Startet...'
-
-  const createRes = await fetch('/api/create-gallery', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: newGalleryName.value || 'Galerie' })
-  })
-
-  if (!createRes.ok) {
-    uploading.value = false
-    alert('Galerie konnte nicht erstellt werden')
-    return
-  }
-
-  const { galleryId } = await createRes.json()
-  const totalBytes = files.value.reduce((sum, file) => sum + file.size, 0)
-  const startTime = Date.now()
-  let uploadedBytes = 0
-  uploadAbortController.value = new AbortController()
-
-  try {
-    await runWithConcurrency(files.value, DIRECT_UPLOAD_CONCURRENCY, async (file, uploadPosition) => {
-      const contentType = file.type || 'application/octet-stream'
-      let key
-      const reportBytes = bytes => {
-        uploadedBytes += bytes
-        updateUploadProgress(uploadedBytes, totalBytes, startTime)
-      }
-      if (file.size >= 64 * 1024 * 1024) {
-        key = await uploadMultipart(file, galleryId, uploadAbortController.value.signal, reportBytes)
-      } else {
-        const uploadMetaRes = await fetch('/api/get-upload-url', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: uploadAbortController.value.signal,
-          body: JSON.stringify({
-            galleryId,
-            filename: file.name,
-            contentType
-          })
-        })
-
-        if (!uploadMetaRes.ok) {
-          throw new Error('Upload-URL konnte nicht erzeugt werden')
-        }
-
-        const { key: directKey, uploadUrl } = await uploadMetaRes.json()
-
-        const uploadRes = await fetch(uploadUrl, {
-          method: 'PUT',
-          headers: {
-            'Content-Type': contentType
-          },
-          body: file,
-          signal: uploadAbortController.value.signal
-        })
-
-        if (!uploadRes.ok) {
-          throw new Error(`Direkt-Upload fehlgeschlagen (${uploadRes.status})`)
-        }
-
-        key = directKey
-        reportBytes(file.size)
-      }
-
-      const registerRes = await fetch('/api/register-file', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: uploadAbortController.value.signal,
-        body: JSON.stringify({
-          galleryId,
-          key,
-          originalname: file.name,
-          sizeBytes: file.size,
-          lastModified: file.lastModified,
-          uploadPosition
-        })
-      })
-
-      if (!registerRes.ok) {
-        throw new Error('Datei konnte nicht registriert werden')
-      }
-
-    }, () => uploadAbortController.value?.abort())
-
-    const finalizeRes = await fetch('/api/finalize-gallery', {
+async function runGalleryUpload(signal) {
+  let session = loadUploadSession()
+  pendingUpload.value = session
+  let selectedFiles = [...files.value]
+  if (session) {
+    selectedFiles = matchUploadFiles(session.files, selectedFiles)
+    if (!selectedFiles) throw new Error('Bitte dieselben Originaldateien wie beim ersten Upload auswählen.')
+  } else {
+    const name = newGalleryName.value || 'Galerie'
+    const response = await fetch('/api/create-gallery', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ galleryId })
+      body: JSON.stringify({ name }), signal
     })
+    if (!response.ok) throw new Error('Galerie konnte nicht erstellt werden.')
+    const { galleryId, expiresAt } = await response.json()
+    session = { galleryId, expiresAt, name, files: selectedFiles.map(file => ({ identity: fileIdentity(file) })) }
+    saveUploadSession(session)
+    pendingUpload.value = session
+  }
 
-    if (!finalizeRes.ok) {
-      console.warn('finalize-gallery zurückgegeben:', await finalizeRes.text())
+  const { galleryId } = session
+  const totalBytes = selectedFiles.reduce((sum, file) => sum + file.size, 0)
+  const startTime = Date.now()
+  let uploadedBytes = 0
+  let recoveredBytes = 0
+  const metrics = { retries: 0, queueMs: 0, signMs: 0 }
+  const reportBytes = (bytes, source) => {
+    uploadedBytes += bytes
+    if (source === 'recovered') recoveredBytes += bytes
+    updateUploadProgress(uploadedBytes, totalBytes, startTime, recoveredBytes)
+  }
+
+  await runWithConcurrency(selectedFiles, DIRECT_UPLOAD_CONCURRENCY, async (file, uploadPosition) => {
+    const entry = session.files[uploadPosition]
+    if (entry.registered) {
+      reportBytes(file.size, 'recovered')
+      return
     }
 
-    uploadProgress.value = 100
-    remainingTime.value = 'Fertig'
-
-    await fetchGalleries()
-    showCreateModal.value = false
-    newGalleryName.value = ''
-    files.value = []
-    if (fileInput.value) {
-      fileInput.value.value = ''
+    const resume = {
+      record: entry.upload,
+      save(upload) {
+        entry.upload = upload
+        saveUploadSession(session)
+      },
+      measure(metric, value) { metrics[metric] += value }
     }
-  } catch (err) {
-    uploadAbortController.value?.abort()
-    console.error(err)
-    alert(err.name === 'AbortError' ? 'Upload abgebrochen' : err.message || 'Upload fehlgeschlagen')
+    const upload = file.size >= 64 * 1024 * 1024 ? uploadMultipart : uploadDirect
+    const key = await upload(file, galleryId, signal, reportBytes, resume)
+    const registerRes = await fetch('/api/register-file', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, signal,
+      body: JSON.stringify({
+        galleryId, key, originalname: file.name, sizeBytes: file.size,
+        lastModified: file.lastModified, uploadPosition
+      })
+    })
+    if (!registerRes.ok) throw new Error('Datei konnte nicht registriert werden.')
+    entry.registered = true
+    saveUploadSession(session)
+  }, () => uploadAbortController.value?.abort())
+
+  remainingTime.value = 'Galerie wird abgeschlossen …'
+  const finalizeRes = await fetch('/api/finalize-gallery', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' }, signal,
+    body: JSON.stringify({ galleryId, fileCount: selectedFiles.length })
+  })
+  if (!finalizeRes.ok) throw new Error('Dateien hochgeladen, aber die ZIP-Erstellung konnte nicht gestartet werden.')
+
+  const durationMs = Date.now() - startTime
+  console.info('GalleryShare Upload', {
+    ...metrics, durationMs, recoveredBytes, uploadedBytes: uploadedBytes - recoveredBytes
+  })
+  clearUploadSession()
+  pendingUpload.value = null
+  uploadProgress.value = 100
+  remainingTime.value = 'Fertig'
+  showCreateModal.value = false
+  newGalleryName.value = ''
+  files.value = []
+  if (fileInput.value) fileInput.value.value = ''
+  await fetchGalleries()
+}
+
+const createGallery = async () => {
+  if (!files.value.length || uploading.value) return
+  uploading.value = true
+  uploadError.value = ''
+  uploadProgress.value = 0
+  remainingTime.value = 'Startet …'
+  uploadAbortController.value = new AbortController()
+  const { signal } = uploadAbortController.value
+
+  try {
+    if (navigator.locks) {
+      await navigator.locks.request('galleryshare-upload', { ifAvailable: true }, async lock => {
+        if (!lock) throw new Error('Der Upload läuft bereits in einem anderen Tab.')
+        await runGalleryUpload(signal)
+      })
+    } else {
+      await runGalleryUpload(signal)
+    }
+  } catch (error) {
+    uploadError.value = error.name === 'AbortError'
+      ? 'Upload pausiert. Der bestätigte Fortschritt bleibt gespeichert.'
+      : error.message || 'Upload fehlgeschlagen.'
   } finally {
     uploading.value = false
     uploadAbortController.value = null
@@ -410,6 +415,10 @@ const deleteGallery = async (id) => {
       throw new Error(result?.error || 'Fehler beim Löschen')
     }
     galleries.value = galleries.value.filter((g) => g.id !== id)
+    if (pendingUpload.value?.galleryId === id) {
+      clearUploadSession()
+      pendingUpload.value = null
+    }
   } catch (err) {
     alert(err.message || 'Fehler beim Löschen')
   } finally {
@@ -458,7 +467,11 @@ const nukeEverything = async () => {
   }
 }
 
-onMounted(fetchGalleries)
+onMounted(() => {
+  try { pendingUpload.value = loadUploadSession() }
+  catch { uploadError.value = 'Der Browser konnte den gespeicherten Upload nicht laden.' }
+  fetchGalleries()
+})
 
 async function runWithConcurrency(items, concurrency, worker, onError) {
   const limit = Math.max(1, Math.min(concurrency, items.length || 1))

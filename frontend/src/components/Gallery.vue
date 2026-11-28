@@ -129,6 +129,11 @@
                 Video
               </div>
             </div>
+            <a
+              :href="`/api/gallery/${encodeURIComponent(galleryId)}/original/${file.id}`"
+              class="block px-4 py-3 text-sm font-semibold text-[var(--accent-strong)]"
+              :aria-label="`${file.originalname} herunterladen`"
+            >Original herunterladen</a>
           </article>
         </div>
         <button v-if="visibleFiles.length < sortedFiles.length" class="secondary-button mt-6" @click="visibleCount += 90">Weitere Medien anzeigen</button>

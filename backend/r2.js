@@ -1,10 +1,12 @@
 // backend/r2.js
 import "./env.js";
+import { PassThrough } from "node:stream";
+import { pipeline } from "node:stream/promises";
 
 
 import {
   S3Client,
-  GetObjectCommand,
+  GetObjectCommand, HeadObjectCommand, ListPartsCommand,
   DeleteObjectCommand,
   PutObjectCommand,
   ListObjectsV2Command,
@@ -26,6 +28,7 @@ if (!R2_ENDPOINT || !R2_BUCKET || !R2_ACCESS_KEY_ID || !R2_SECRET_ACCESS_KEY) {
 
 export const r2 = new S3Client({
   region: "auto",
+  requestHandler: { connectionTimeout: 10_000, socketTimeout: 120_000 },
   endpoint: R2_ENDPOINT,
   credentials: {
     accessKeyId: R2_ACCESS_KEY_ID,
@@ -48,14 +51,86 @@ export async function getSignedR2Url(key, expiresInSeconds = 3600) {
 // -----------------------------
 // Stream aus R2 holen (für ZIP)
 // -----------------------------
-export async function getStreamFromR2(key) {
+export async function getStreamFromR2(key, abortSignal) {
   const cmd = new GetObjectCommand({
     Bucket: R2_BUCKET,
     Key: key
   });
 
-  const res = await r2.send(cmd);
+  const res = await r2.send(cmd, { abortSignal });
   return res.Body; // Readable-Stream
+}
+
+export function galleryZipKey(galleryId) {
+  return `gallery-zips/${galleryId}.zip`;
+}
+
+export async function headR2Object(key) {
+  try {
+    return await r2.send(new HeadObjectCommand({ Bucket: R2_BUCKET, Key: key }), {
+      abortSignal: AbortSignal.timeout(15_000)
+    });
+  } catch (error) {
+    if (error.$metadata?.httpStatusCode === 404) return null;
+    throw error;
+  }
+}
+
+function attachmentHeader(filename) {
+  const fallback = filename.replace(/[^a-zA-Z0-9._-]/g, "_");
+  const utf8 = encodeURIComponent(filename.toWellFormed()).replace(/[!'()*]/g, char =>
+    `%${char.charCodeAt(0).toString(16).toUpperCase()}`
+  );
+  return `attachment; filename="${fallback}"; filename*=UTF-8''${utf8}`;
+}
+
+export async function getAttachmentUrl(gallery, key, filename) {
+  const expires = Math.min(7 * 24 * 3600, Math.floor((gallery.expiresAt - Date.now()) / 1000));
+  if (expires < 1) return null;
+  return getSignedUrl(r2, new GetObjectCommand({
+    Bucket: R2_BUCKET,
+    Key: key,
+    ResponseContentDisposition: attachmentHeader(filename)
+  }), { expiresIn: expires });
+}
+
+export async function listMultipartParts(key, uploadId) {
+  const parts = [];
+  let marker;
+  do {
+    const result = await r2.send(new ListPartsCommand({
+      Bucket: R2_BUCKET, Key: key, UploadId: uploadId, PartNumberMarker: marker
+    }));
+    parts.push(...(result.Parts ?? []));
+    marker = result.IsTruncated ? result.NextPartNumberMarker : undefined;
+  } while (marker);
+  return parts;
+}
+
+export async function uploadGalleryZip(galleryId, stream) {
+  // Archiver uses readable-stream. The AWS SDK expects a native Node stream.
+  const body = new PassThrough();
+  const upload = new Upload({
+    client: r2,
+    params: {
+      Bucket: R2_BUCKET,
+      Key: galleryZipKey(galleryId),
+      Body: body,
+      ContentType: "application/zip",
+      ContentDisposition: attachmentHeader(`gallery-${galleryId}.zip`)
+    },
+    partSize: 64 * 1024 * 1024,
+    queueSize: 2
+  });
+  const pipe = pipeline(stream, body);
+  const done = upload.done();
+  try {
+    await Promise.all([pipe, done]);
+  } catch (error) {
+    body.destroy(error);
+    await Promise.allSettled([pipe, done]);
+    throw error;
+  }
 }
 
 // -----------------------------
@@ -69,10 +144,6 @@ export async function deleteFromR2(key) {
 
   await r2.send(cmd);
   console.log(`🗑️ [R2] Objekt gelöscht: ${key}`);
-}
-
-export function galleryZipKey(galleryId) {
-  return `gallery-zips/${galleryId}.zip`;
 }
 
 export async function deleteR2Objects(keys) {

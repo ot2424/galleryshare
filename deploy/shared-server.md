@@ -5,8 +5,7 @@ Die Projekte behalten getrennte Umgebungsdateien und Prozesse.
 
 Voraussetzungen: Node.js 22, npm, PM2, Nginx und FFmpeg mit libx264/AAC.
 Für Video-Vorschauen `apt install ffmpeg` ausführen; R2-CORS muss `ETag`
-freigeben (siehe README). Für 20-GB-Galerien mindestens 40 GB freie Platte
-als Ausgangsreserve für ZIP und Video-Aufbereitung vorsehen. Galleryshare liest
+freigeben (siehe README). Freien Plattenplatz für die temporären Dateien der Video-Aufbereitung vorsehen. ZIPs werden direkt nach R2 gestreamt. Galleryshare liest
 /root/galleryshare/.env; GuessTheTeam liest /root/guesstheteam/.env.
 Galleryshare benötigt ADMIN_PASSWORD zusätzlich zu den Cloud-Zugangsdaten.
 GuessTheTeam benötigt für production DATABASE_URL, SMTP_HOST, SMTP_FROM
@@ -28,8 +27,7 @@ pm2 save
 pm2 startup
 ```
 
-Den von pm2 startup ausgegebenen Befehl ausführen, damit beide Prozesse nach
-Neustarts zurückkommen. Keinen zweiten systemd-Prozess für dieselbe API starten.
+Den von pm2 startup ausgegebenen Befehl ausführen, damit die Prozesse nach Neustarts zurückkommen. GalleryShare benötigt `galleryshare-api` und genau eine Instanz von `galleryshare-zip-worker`.
 
 Galleryshare frontend/dist nach /var/www/galleryshare kopieren. In
 nginx.conf.example die Domain ersetzen und die Site aktivieren. Die bestehende

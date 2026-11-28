@@ -19,7 +19,8 @@ Object.assign(process.env, {
   R2_ENDPOINT: 'https://test.invalid', R2_BUCKET: 'test', R2_ACCESS_KEY_ID: 'test', R2_SECRET_ACCESS_KEY: 'test',
   BUNNY_STORAGE_HOST: 'https://test.invalid', BUNNY_STORAGE_ZONE: 'test', BUNNY_API_KEY: 'test', BUNNY_CDN_HOST: 'https://test.invalid'
 });
-const { r2 } = await import('../r2.js');
+const { r2, uploadGalleryZip } = await import('../r2.js');
+const { default: archiver } = await import('archiver');
 r2.send = async command => {
   if (command.constructor.name === 'PutObjectCommand') {
     const body = command.input.Body;
@@ -36,9 +37,11 @@ r2.send = async command => {
 const { default: initDb } = await import('../database.js');
 const { createZipBuilder } = await import('../createZipInBackground.js');
 const { getStreamFromR2 } = await import('../r2.js');
-const buildZip = createZipBuilder({ initDb, getStreamFromR2, uploadZipToBunny: async (_id, filename) => {
-  zip = await fs.readFile(filename);
-  return !failUpload;
+const buildZip = createZipBuilder({ initDb, getStreamFromR2, uploadGalleryZip: async (_id, stream) => {
+  if (failUpload) throw new Error('R2 upload failed');
+  const parts = [];
+  for await (const chunk of stream) parts.push(chunk);
+  zip = Buffer.concat(parts);
 } });
 const { ensurePreview } = await import('../mediaPreview.js');
 const db = await initDb();
@@ -55,16 +58,14 @@ test('ZIP finishes, uploads complete content and deduplicates concurrent jobs', 
   assert.ok(zip.includes(Buffer.from([0x50, 0x4b, 0x06, 0x06])), 'ZIP64 end record exists');
   assert.equal(zip.readUInt32LE(zip.length - 22), 0x06054b50);
   assert.equal((await db.get('SELECT zipReady FROM galleries WHERE id = ?', [id])).zipReady, 1);
-  await assert.rejects(fs.access(path.join(os.tmpdir(), `gallery-${id}.zip`)));
 });
 
-test('R2 failures mark ZIP error and clean temporary files', async () => {
+test('R2 read failures mark ZIP error', async () => {
   failRead = true;
   try { await assert.rejects(buildZip(id)); } finally { failRead = false; }
   const row = await db.get('SELECT * FROM galleries WHERE id = ?', [id]);
   assert.equal(row.zipError, 1);
   assert.equal(row.zipReady, 0);
-  await assert.rejects(fs.access(path.join(os.tmpdir(), `gallery-${id}.zip`)));
 });
 
 test('interrupted R2 streams reject instead of leaving the ZIP stuck', async () => {
@@ -74,12 +75,32 @@ test('interrupted R2 streams reject instead of leaving the ZIP stuck', async () 
   assert.equal((await db.get('SELECT zipError FROM galleries WHERE id = ?', [id])).zipError, 1);
 });
 
-test('Bunny failure can be retried successfully', async () => {
+test('R2 upload failure can be retried successfully', async () => {
   failUpload = true;
   try { await assert.rejects(buildZip(id)); } finally { failUpload = false; }
   assert.equal((await db.get('SELECT zipError FROM galleries WHERE id = ?', [id])).zipError, 1);
   await buildZip(id);
   assert.equal((await db.get('SELECT zipReady FROM galleries WHERE id = ?', [id])).zipReady, 1);
+});
+
+test('failed worker attempts persist retry state without reporting a terminal ZIP error', async () => {
+  const before = await db.get('SELECT zipAttempts FROM galleries WHERE id = ?', [id]);
+  failUpload = true;
+  try { await assert.rejects(buildZip(id, { retryDelay: 15_000 })); }
+  finally { failUpload = false; }
+  const row = await db.get('SELECT * FROM galleries WHERE id = ?', [id]);
+  assert.equal(row.zipError, 0);
+  assert.equal(row.zipReady, 0);
+  assert.equal(row.zipAttempts, before.zipAttempts + 1);
+  assert.ok(row.zipNextAttempt > Date.now());
+});
+
+test('the actual R2 adapter accepts an Archiver stream', async () => {
+  const archive = archiver('zip', { store: true, forceZip64: true });
+  const done = uploadGalleryZip(id, archive);
+  archive.append(Buffer.from('small original'), { name: 'original.txt' });
+  await Promise.all([archive.finalize(), done]);
+  assert.ok(objects.get(`gallery-zips/${id}.zip`).includes(Buffer.from('small original')));
 });
 
 test('existing originals get small cached image variants', async () => {
@@ -96,15 +117,6 @@ test('existing originals get small cached image variants', async () => {
   const count = objects.size;
   await ensurePreview(db, file);
   assert.equal(objects.size, count);
-});
-
-test('insufficient disk space fails before streaming original files', async () => {
-  const inserted = await db.run('INSERT INTO files (galleryId, filename, originalname, sizeBytes) VALUES (?, ?, ?, ?)',
-    [id, 'too-large', 'large.mov', Number.MAX_SAFE_INTEGER]);
-  try {
-    await assert.rejects(buildZip(id), /Nicht genügend freier Speicher/);
-    assert.equal((await db.get('SELECT zipError FROM galleries WHERE id = ?', [id])).zipError, 1);
-  } finally { await db.run('DELETE FROM files WHERE id = ?', [inserted.lastID]); }
 });
 
 test.after(async () => {

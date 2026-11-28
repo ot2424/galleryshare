@@ -4,17 +4,9 @@ import { open } from "sqlite";
 
 let dbPromise;
 
-const initDb = async () => {
-  if (dbPromise) {
-    return dbPromise;
-  }
-
-  dbPromise = open({
-    filename: "./db.sqlite",
-    driver: sqlite3.Database
-  });
-
-  const db = await dbPromise;
+async function openDb() {
+  const db = await open({ filename: "./db.sqlite", driver: sqlite3.Database });
+  await db.exec("PRAGMA busy_timeout = 5000");
 
   await db.exec(`
     PRAGMA journal_mode = WAL;
@@ -58,32 +50,32 @@ const initDb = async () => {
     ON files (galleryId, originalname COLLATE NOCASE);
   `);
 
-  // If older DB without thumbnail column exists, try to add it (safe)
-  try {
-    const cols = await db.all(`PRAGMA table_info(files)`);
-    const hasThumb = cols.some(c => c.name === "thumbnail");
-    if (!hasThumb) {
-      await db.exec(`ALTER TABLE files ADD COLUMN thumbnail TEXT DEFAULT NULL;`);
-      console.log("✅ DB: column 'thumbnail' added to files.");
+  const columns = {
+    galleries: { zipAttempts: "INTEGER DEFAULT 0", zipNextAttempt: "INTEGER DEFAULT 0" },
+    files: {
+      thumbnail: "TEXT DEFAULT NULL", preview: "TEXT DEFAULT NULL", sizeBytes: "INTEGER DEFAULT 0",
+      uploadedAt: "INTEGER DEFAULT NULL", lastModified: "INTEGER DEFAULT NULL", uploadPosition: "INTEGER DEFAULT NULL"
     }
-  } catch (e) {
-    // ignore if can't alter (e.g. older sqlite versions) — table was created with thumbnail above.
-  }
-
-  const fileColumns = await db.all("PRAGMA table_info(files)");
-  if (!fileColumns.some(column => column.name === "preview")) {
-    await db.exec("ALTER TABLE files ADD COLUMN preview TEXT DEFAULT NULL");
-  }
-
-  if (!fileColumns.some(column => column.name === "sizeBytes")) {
-    await db.exec("ALTER TABLE files ADD COLUMN sizeBytes INTEGER DEFAULT 0");
-  }
-  for (const column of ["uploadedAt", "lastModified", "uploadPosition"]) {
-    if (!fileColumns.some(existing => existing.name === column)) {
-      await db.exec(`ALTER TABLE files ADD COLUMN ${column} INTEGER DEFAULT NULL`);
+  };
+  for (const [table, definitions] of Object.entries(columns)) {
+    const existing = await db.all(`PRAGMA table_info(${table})`);
+    for (const [name, type] of Object.entries(definitions)) {
+      if (existing.some(column => column.name === name)) continue;
+      try {
+        await db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+      } catch (error) {
+        // The API and the worker can start at the same time.
+        if (!(await db.all(`PRAGMA table_info(${table})`)).some(column => column.name === name)) throw error;
+      }
     }
   }
   return db;
-};
+}
 
-export default initDb;
+export default function initDb() {
+  dbPromise ??= openDb().catch(error => {
+    dbPromise = undefined;
+    throw error;
+  });
+  return dbPromise;
+}

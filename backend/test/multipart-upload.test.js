@@ -2,6 +2,40 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { uploadMultipart } from '../../frontend/src/lib/upload.js';
 
+const originalXHR = globalThis.XMLHttpRequest;
+test.afterEach(() => { globalThis.XMLHttpRequest = originalXHR; });
+
+// Route simulated XMLHttpRequest uploads through the same test transport.
+test.beforeEach(() => {
+  globalThis.XMLHttpRequest = class {
+    upload = {};
+    open(method, url) { this.method = method; this.url = url; }
+    getResponseHeader(name) { return this.response.headers.get(name); }
+    abort() {
+      this.aborted = true;
+      this.onabort();
+      this.onloadend();
+    }
+    async send(body) {
+      this.upload.onprogress({ loaded: body.size });
+      try {
+        this.response = await fetch(this.url, { method: this.method, body });
+      } catch {
+        if (!this.aborted) {
+          this.onerror();
+          this.onloadend();
+        }
+        return;
+      }
+      if (!this.aborted) {
+        this.status = this.response.status;
+        this.onload();
+        this.onloadend();
+      }
+    }
+  };
+});
+
 function mockFetch({ failPart = false, missingETag = false, controller } = {}) {
   const calls = [];
   let failed = false;
@@ -28,7 +62,8 @@ test('large files upload in bounded chunks, retry failed parts and account bytes
     const calls = mockFetch({ failPart: true });
     const bytes = [];
     await uploadMultipart(file, 'gallery', new AbortController().signal, size => bytes.push(size));
-    assert.deepEqual(bytes.sort((a, b) => a - b), [2 * 1024 * 1024, 64 * 1024 * 1024, 64 * 1024 * 1024]);
+    assert.equal(bytes.reduce((sum, bytes) => sum + bytes, 0), file.size);
+    assert.ok(bytes.some(bytes => bytes < 0), 'failed attempt rolls back progress');
     assert.equal(calls.filter(call => call.url.startsWith('https:')).length, 4);
     assert.deepEqual(calls.find(call => call.url.endsWith('/complete')).data.parts.map(part => part.PartNumber), [1, 2, 3]);
     assert.ok(!calls.some(call => call.url.endsWith('/abort')));
@@ -84,5 +119,49 @@ test('parallel parts finish out of order but complete in order, with a shared li
       assert.deepEqual(parts.map(part => part.PartNumber), [1, 2, 3]);
       assert.deepEqual(parts.map(part => part.ETag), ['"part-1"', '"part-2"', '"part-3"']);
     }
+  } finally { globalThis.fetch = original; }
+});
+
+test('resume reuses confirmed R2 parts and keeps incomplete uploads for another attempt', async () => {
+  const original = globalThis.fetch;
+  try {
+    const calls = mockFetch();
+    const request = globalThis.fetch;
+    globalThis.fetch = async (url, options) => {
+      if (url.endsWith('/status')) return Response.json({
+        parts: [{ PartNumber: 1, ETag: '"saved"', Size: 64 * 1024 * 1024 }]
+      });
+      return request(url, options);
+    };
+    let recovered = 0;
+    const resume = { record: { key: 'gallery/originals/video', uploadId: 'upload' } };
+    const key = await uploadMultipart(file, 'gallery', new AbortController().signal, (bytes, source) => {
+      if (source === 'recovered') recovered += bytes;
+    }, resume);
+    assert.equal(key, resume.record.key);
+    assert.equal(recovered, 64 * 1024 * 1024);
+    assert.deepEqual(calls.filter(call => call.url.startsWith('https:')).map(call => call.url.at(-1)), ['2', '3']);
+    assert.equal(calls.find(call => call.url.endsWith('/complete')).data.parts[0].ETag, '"saved"');
+
+    const paused = new AbortController();
+    const pauseCalls = mockFetch({ controller: paused });
+    await assert.rejects(uploadMultipart(file, 'gallery', paused.signal, () => {}, { save() {} }), { name: 'AbortError' });
+    assert.ok(!pauseCalls.some(call => call.url.endsWith('/abort')));
+  } finally { globalThis.fetch = original; }
+});
+
+test('resume handles a completed multipart upload whose final response was lost', async () => {
+  const original = globalThis.fetch;
+  try {
+    globalThis.fetch = async url => {
+      assert.equal(url, '/api/multipart/status');
+      return Response.json({ uploadedSize: file.size });
+    };
+    const progress = [];
+    const key = await uploadMultipart(file, 'gallery', new AbortController().signal, (...args) => progress.push(args), {
+      record: { key: 'gallery/originals/video', uploadId: 'upload' }
+    });
+    assert.equal(key, 'gallery/originals/video');
+    assert.deepEqual(progress, [[file.size, 'recovered']]);
   } finally { globalThis.fetch = original; }
 });

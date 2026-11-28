@@ -7,16 +7,16 @@ import uploadStreamRouter from "./uploadStreamRouter.js";
 import { rm } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { beginMultipart, signMultipartPart, finishMultipart, cancelMultipart } from "./r2.js";
+import { beginMultipart, signMultipartPart, finishMultipart, cancelMultipart, listMultipartParts, headR2Object } from "./r2.js";
 import { openZipDownload } from "./zipDownload.js";
 import { pipeline } from "node:stream/promises";
-import createZipInBackground from "./createZipInBackground.js";
 import { ensurePreview, isPreviewImage } from "./mediaPreview.js";
 import { isVideo, videoPreviews } from "./videoPreview.js";
 import { sortGalleryFiles } from "../frontend/src/lib/gallerySort.js";
 import {
   deleteR2Objects,
   galleryZipKey,
+  getAttachmentUrl,
   getSignedR2Url,
   getR2UploadUrl,
   deleteAllFromR2
@@ -34,7 +34,7 @@ let db;
 
 app.use(cors());
 // Wichtig: JSON Parser
-app.use(express.json());
+app.use(express.json({ limit: "1mb" }));
 
 // Danach: Upload-Route (multipart)
 app.use("/api/upload", uploadStreamRouter);
@@ -77,7 +77,7 @@ const start = async () => {
       );
 
       console.log(`📁 Neue Galerie erstellt: ${id}`);
-      res.json({ galleryId: id });
+      res.json({ galleryId: id, expiresAt });
 
     } catch (err) {
       console.error("❌ Fehler bei /api/create-gallery:", err);
@@ -91,13 +91,19 @@ const start = async () => {
 // ------------------------------------------------------
 app.post("/api/get-upload-url", async (req, res) => {
   try {
-    const { galleryId, filename, contentType } = req.body;
+    const { galleryId, filename, contentType, key: existingKey } = req.body;
 
     if (!galleryId || !filename) {
       return res.status(400).json({ error: "Missing galleryId or filename" });
     }
 
-    const key = `${galleryId}/${filename}`;
+    const gallery = await db.get("SELECT expiresAt, uploadSuccess FROM galleries WHERE id = ?", [galleryId]);
+    if (!gallery || gallery.expiresAt <= Date.now()) return res.sendStatus(410);
+    if (gallery.uploadSuccess) return res.sendStatus(409);
+    if (existingKey != null && (typeof existingKey !== "string" || !existingKey.startsWith(`${galleryId}/originals/`))) {
+      return res.sendStatus(400);
+    }
+    const key = existingKey ?? `${galleryId}/originals/${randomUUID()}/${filename.split(/[\\/]/).pop()}`;
     const uploadUrl = await getR2UploadUrl(
       key,
       contentType || "application/octet-stream"
@@ -105,7 +111,8 @@ app.post("/api/get-upload-url", async (req, res) => {
 
     console.log(`🔐 Presigned URL erzeugt: ${key}`);
 
-    res.json({ key, uploadUrl });
+    const object = existingKey ? await headR2Object(key) : null;
+    res.json({ key, uploadUrl, uploadedSize: object?.ContentLength });
 
   } catch (err) {
     console.error("❌ Fehler bei /api/get-upload-url:", err);
@@ -121,6 +128,7 @@ app.post("/api/multipart/:action", async (req, res) => {
     const gallery = await db.get("SELECT * FROM galleries WHERE id = ?", [galleryId]);
     if (!gallery) return res.sendStatus(404);
     if (gallery.expiresAt < Date.now() && req.params.action !== "abort") return res.sendStatus(410);
+    if (gallery.uploadSuccess && req.params.action !== "abort") return res.sendStatus(409);
     if (req.params.action === "start") {
       if (typeof filename !== "string" || !filename) return res.sendStatus(400);
       const objectKey = `${galleryId}/originals/${randomUUID()}/${filename.split(/[\\/]/).pop()}`;
@@ -128,6 +136,16 @@ app.post("/api/multipart/:action", async (req, res) => {
       return res.json({ key: objectKey, uploadId: result.UploadId });
     }
     if (typeof key !== "string" || !key.startsWith(`${galleryId}/originals/`) || typeof uploadId !== "string" || !uploadId) return res.sendStatus(400);
+    if (req.params.action === "status") {
+      try {
+        const confirmed = await listMultipartParts(key, uploadId);
+        return res.json({ parts: confirmed.map(({ PartNumber, ETag, Size }) => ({ PartNumber, ETag, Size })) });
+      } catch (error) {
+        if (error.name !== "NoSuchUpload" && error.$metadata?.httpStatusCode !== 404) throw error;
+        const object = await headR2Object(key);
+        return res.json(object ? { uploadedSize: object.ContentLength } : { missing: true });
+      }
+    }
     if (req.params.action === "part") {
       if (!Number.isInteger(partNumber) || partNumber < 1 || partNumber > 10000) return res.sendStatus(400);
       return res.json({ url: await signMultipartPart(key, uploadId, partNumber) });
@@ -152,13 +170,25 @@ app.post("/api/register-file", async (req, res) => {
       return res.status(400).json({ error: "Missing fields" });
     }
 
+    const gallery = await db.get("SELECT expiresAt, uploadSuccess FROM galleries WHERE id = ?", [galleryId]);
+    if (!gallery || gallery.expiresAt <= Date.now()) return res.sendStatus(410);
+    if (typeof key !== "string" || !key.startsWith(`${galleryId}/`)) return res.sendStatus(400);
+
+    const now = Date.now();
     const inserted = await db.run(
       `INSERT INTO files (galleryId, filename, originalname, sizeBytes, uploadedAt, lastModified, uploadPosition)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [galleryId, key, originalname, Number.isSafeInteger(sizeBytes) && sizeBytes >= 0 ? sizeBytes : 0, Date.now(),
+       SELECT ?, ?, ?, ?, ?, ?, ?
+       WHERE EXISTS (SELECT 1 FROM galleries WHERE id = ? AND uploadSuccess = 0 AND expiresAt > ?)
+         AND NOT EXISTS (SELECT 1 FROM files WHERE galleryId = ? AND filename = ?)`,
+      [galleryId, key, originalname, Number.isSafeInteger(sizeBytes) && sizeBytes >= 0 ? sizeBytes : 0, now,
         Number.isSafeInteger(lastModified) && lastModified > 0 ? lastModified : null,
-        Number.isSafeInteger(uploadPosition) && uploadPosition >= 0 ? uploadPosition : null]
+        Number.isSafeInteger(uploadPosition) && uploadPosition >= 0 ? uploadPosition : null,
+        galleryId, now, galleryId, key]
     );
+    if (!inserted.changes) {
+      const existing = await db.get("SELECT id FROM files WHERE galleryId = ? AND filename = ?", [galleryId, key]);
+      return existing ? res.json({ success: true }) : res.sendStatus(409);
+    }
 
     if (isVideo(originalname)) {
       const file = await db.get("SELECT * FROM files WHERE id = ?", [inserted.lastID]);
@@ -247,6 +277,26 @@ app.post("/api/register-file", async (req, res) => {
     }
   });
 
+  app.get("/api/gallery/:id/original/:fileId", async (req, res) => {
+    res.setHeader("Cache-Control", "private, no-store");
+    try {
+      const gallery = await db.get("SELECT expiresAt FROM galleries WHERE id = ?", [req.params.id]);
+      if (!gallery) return res.sendStatus(404);
+      if (gallery.expiresAt <= Date.now()) return res.sendStatus(410);
+      const file = await db.get(
+        "SELECT filename, originalname FROM files WHERE id = ? AND galleryId = ?",
+        [req.params.fileId, req.params.id]
+      );
+      if (!file) return res.sendStatus(404);
+      const url = await getAttachmentUrl(gallery, file.filename, file.originalname || "original");
+      if (!url) return res.sendStatus(410);
+      res.redirect(url);
+    } catch (error) {
+      console.error("Original-Download:", error);
+      res.sendStatus(502);
+    }
+  });
+
   app.get("/api/video-status/:galleryId/:fileId", async (req, res) => {
     res.setHeader("Cache-Control", "private, no-store");
     try {
@@ -286,12 +336,15 @@ app.post("/api/register-file", async (req, res) => {
         return res.status(404).json({ error: "Gallery not found" });
       }
 
+      if (gallery.uploadSuccess) return res.json({ success: true });
+      if (gallery.expiresAt < Date.now()) return res.sendStatus(410);
+
       const fileCount = await db.get(
         `SELECT COUNT(*) AS cnt FROM files WHERE galleryId = ?`,
         [galleryId]
       );
 
-      if (!fileCount || fileCount.cnt === 0) {
+      if (!fileCount || fileCount.cnt === 0 || (req.body.fileCount != null && fileCount.cnt !== req.body.fileCount)) {
         return res.status(400).json({ error: "No files uploaded" });
       }
 
@@ -300,16 +353,10 @@ app.post("/api/register-file", async (req, res) => {
          SET uploadSuccess = 1,
              zipProgress = 0,
              zipReady = 0,
-             zipError = 0
-         WHERE id = ?`,
+             zipError = 0, zipAttempts = 0, zipNextAttempt = 0
+         WHERE id = ? AND uploadSuccess = 0`,
         [galleryId]
       );
-
-      console.log(`📦 ZIP Erstellung gestartet für Galerie ${galleryId}`);
-
-      createZipInBackground(galleryId).catch((err) => {
-        console.error(`❌ ZIP Fehler bei Galerie ${galleryId}:`, err);
-      });
 
       res.json({ success: true });
 
@@ -323,6 +370,7 @@ app.post("/api/register-file", async (req, res) => {
   // ZIP PROGRESS
   // ------------------------------------------------------
   app.get("/api/zip-progress/:id", async (req, res) => {
+    res.setHeader("Cache-Control", "private, no-store");
     const row = await db.get(
       `SELECT zipProgress, zipReady, zipError
        FROM galleries
@@ -361,7 +409,8 @@ app.post("/api/register-file", async (req, res) => {
       const checked = await openZipDownload(id, { signal: AbortSignal.timeout(15000), range: "bytes=0-3" });
       checked.body.destroy();
       res.setHeader("Cache-Control", "private, no-store");
-      res.json({ url: `/api/download-zip/${encodeURIComponent(id)}/file` });
+      const directUrl = checked.r2 ? await getAttachmentUrl(gallery, galleryZipKey(id), `gallery-${id}.zip`) : null;
+      res.json({ url: directUrl || `/api/download-zip/${encodeURIComponent(id)}/file` });
     } catch (error) { await reportZipDownloadError(res, id, error); }
   });
 
@@ -373,7 +422,10 @@ app.post("/api/register-file", async (req, res) => {
       if (!gallery.uploadSuccess || !gallery.zipError) {
         return res.status(409).json({ error: "ZIP kann derzeit nicht neu gestartet werden" });
       }
-      createZipInBackground(gallery.id).catch(error => console.error("ZIP retry:", error));
+      await db.run(
+        "UPDATE galleries SET zipError = 0, zipProgress = 0, zipAttempts = 0, zipNextAttempt = 0 WHERE id = ? AND zipError = 1",
+        [gallery.id]
+      );
       res.status(202).json({ success: true });
     } catch (error) {
       res.status(500).json({ error: "ZIP-Neustart fehlgeschlagen" });

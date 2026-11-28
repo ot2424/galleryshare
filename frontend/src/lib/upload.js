@@ -32,8 +32,74 @@ async function api(action, data, signal) {
   return response.json()
 }
 
-export async function uploadMultipart(file, galleryId, signal, onBytes) {
-  const { key, uploadId } = await api('start', { galleryId, filename: file.name, contentType: file.type || 'application/octet-stream' }, signal)
+export async function uploadToR2(url, body, signal, onBytes, contentType) {
+  let reported = 0
+  try {
+    return await new Promise((resolve, reject) => {
+      signal.throwIfAborted()
+      const request = new XMLHttpRequest()
+      const abort = () => request.abort()
+      request.open('PUT', url)
+      if (contentType) request.setRequestHeader('Content-Type', contentType)
+      request.upload.onprogress = event => {
+        const bytes = Math.min(event.loaded, body.size)
+        if (bytes > reported) onBytes(bytes - reported)
+        reported = Math.max(reported, bytes)
+      }
+      request.onload = () => {
+        if (request.status < 200 || request.status >= 300) {
+          reject(new Error(`Upload zu R2 fehlgeschlagen (${request.status})`))
+          return
+        }
+        if (reported < body.size) onBytes(body.size - reported)
+        resolve(request.getResponseHeader('ETag'))
+      }
+      request.onerror = () => reject(new Error('Verbindung zu R2 fehlgeschlagen'))
+      request.onabort = () => reject(signal.reason)
+      request.onloadend = () => signal.removeEventListener('abort', abort)
+      signal.addEventListener('abort', abort, { once: true })
+      try {
+        request.send(body)
+      } catch (error) {
+        signal.removeEventListener('abort', abort)
+        reject(error)
+      }
+    })
+  } catch (error) {
+    if (reported) onBytes(-reported)
+    throw error
+  }
+}
+
+export async function uploadMultipart(file, galleryId, signal, onBytes, resume) {
+  const count = Math.ceil(file.size / PART_SIZE)
+  if (count > 10_000) throw new Error('Datei überschreitet die unterstützte Upload-Größe.')
+  const parts = new Array(count)
+  let upload = resume?.record
+  if (upload) {
+    const status = await api('status', { galleryId, ...upload }, signal)
+    if (status.uploadedSize === file.size) {
+      onBytes(file.size, 'recovered')
+      return upload.key
+    }
+    if (status.missing || status.uploadedSize != null) {
+      upload = null
+    } else {
+      for (const { PartNumber, ETag, Size } of status.parts) {
+        const index = PartNumber - 1
+        const expected = Math.min(PART_SIZE, file.size - index * PART_SIZE)
+        if (index >= 0 && index < count && ETag && Size === expected) {
+          parts[index] = { PartNumber, ETag }
+          onBytes(Size, 'recovered')
+        }
+      }
+    }
+  }
+  if (!upload) {
+    upload = await api('start', { galleryId, filename: file.name, contentType: file.type || 'application/octet-stream' }, signal)
+    resume?.save(upload)
+  }
+  const { key, uploadId } = upload
   const data = { galleryId, key, uploadId }
   let completed = false
   const controller = new AbortController()
@@ -42,34 +108,42 @@ export async function uploadMultipart(file, galleryId, signal, onBytes) {
   if (signal.aborted) cancel()
   const requestSignal = controller.signal
   try {
-    const count = Math.ceil(file.size / PART_SIZE)
-    const parts = new Array(count)
     let nextPart = 0
     let failure
     async function worker() {
       while (!failure && nextPart < count) {
         const index = nextPart++
+        if (parts[index]) continue
         const partNumber = index + 1
         const start = index * PART_SIZE
         const chunk = file.slice(start, Math.min(start + PART_SIZE, file.size))
         try {
+          const queuedAt = performance.now()
           const etag = await withPartSlot(requestSignal, async () => {
+            resume?.measure?.('queueMs', performance.now() - queuedAt)
+            let url
             for (let attempt = 0; attempt < 3; attempt++) {
               try {
                 requestSignal.throwIfAborted()
-                const { url } = await api('part', { ...data, partNumber }, requestSignal)
-                const response = await fetch(url, { method: 'PUT', body: chunk, signal: requestSignal })
-                if (!response.ok) throw new Error(`Teil-Upload fehlgeschlagen (${response.status})`)
-                const value = response.headers.get('ETag')
-                if (!value) throw new Error('R2-CORS muss ETag freigeben (ExposeHeaders).')
+                if (!url) {
+                  const signStarted = performance.now()
+                  url = (await api('part', { ...data, partNumber }, requestSignal)).url
+                  resume?.measure?.('signMs', performance.now() - signStarted)
+                }
+                const value = await uploadToR2(url, chunk, requestSignal, onBytes)
+                if (!value) {
+                  onBytes(-chunk.size)
+                  throw new Error('R2-CORS muss ETag freigeben (ExposeHeaders).')
+                }
                 return value
               } catch (error) {
-                if (requestSignal.aborted || attempt === 2) throw error
+                if (requestSignal.aborted || attempt === 2 || /ExposeHeaders/.test(error.message)) throw error
+                resume?.measure?.('retries', 1)
+                await waitToRetry(attempt, requestSignal)
               }
             }
           })
           parts[index] = { PartNumber: partNumber, ETag: etag }
-          onBytes(chunk.size)
         } catch (error) {
           if (!failure) { failure = error; controller.abort() }
         }
@@ -82,9 +156,57 @@ export async function uploadMultipart(file, galleryId, signal, onBytes) {
     return key
   } finally {
     signal.removeEventListener('abort', cancel)
-    if (!completed) {
+    if (!completed && !resume) {
       // All part requests have settled before the remote upload is aborted.
       await api('abort', data, AbortSignal.timeout(10000)).catch(() => {})
+    }
+  }
+}
+
+function waitToRetry(attempt, signal) {
+  return new Promise((resolve, reject) => {
+    signal.throwIfAborted()
+    const abort = () => {
+      clearTimeout(timer)
+      reject(signal.reason)
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', abort)
+      resolve()
+    }, 250 * 2 ** attempt)
+    signal.addEventListener('abort', abort, { once: true })
+  })
+}
+
+export async function uploadDirect(file, galleryId, signal, onBytes, resume) {
+  const contentType = file.type || 'application/octet-stream'
+  let key = resume.record?.key
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const signStarted = performance.now()
+      const response = await fetch('/api/get-upload-url', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
+        body: JSON.stringify({ galleryId, filename: file.name, contentType, key })
+      })
+      if (!response.ok) throw new Error(`Upload-URL konnte nicht erzeugt werden (${response.status})`)
+      const target = await response.json()
+      resume.measure('signMs', performance.now() - signStarted)
+      key = target.key
+      resume.save({ key })
+      if (target.uploadedSize === file.size) {
+        onBytes(file.size, 'recovered')
+      } else {
+        const queuedAt = performance.now()
+        await withPartSlot(signal, () => {
+          resume.measure('queueMs', performance.now() - queuedAt)
+          return uploadToR2(target.uploadUrl, file, signal, onBytes, contentType)
+        })
+      }
+      return key
+    } catch (error) {
+      if (signal.aborted || attempt === 2) throw error
+      resume.measure('retries', 1)
+      await waitToRetry(attempt, signal)
     }
   }
 }

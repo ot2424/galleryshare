@@ -92,3 +92,23 @@ test('only the prefix is read before handing a large stream to the response', as
   assert.ok(reads <= 2);
   result.body.destroy();
 });
+
+test('a direct R2 source is selected only when its ZIP can be validated', async () => {
+  for (const valid of [true, false]) {
+    const open = createZipDownload({
+      sources: () => [{ url: 'https://r2.invalid/zip', r2: true }, ...sources()],
+      request: async url => response(url.includes('r2') && !valid ? Buffer.alloc(32) : zip)
+    });
+    const result = await open('gallery');
+    assert.equal(Boolean(result.r2), valid);
+    await content(result.body);
+  }
+});
+
+test('a temporary R2 failure and a missing legacy copy leave the ZIP ready', async () => {
+  const open = createZipDownload({
+    sources: () => [{ url: 'https://r2.invalid/zip', r2: true }, ...sources()],
+    request: async url => response(Buffer.alloc(0), url.includes('r2') ? 503 : 404)
+  });
+  await assert.rejects(open('gallery'), error => error.status === 502 && !error.rebuild);
+});

@@ -19,6 +19,7 @@ node --check "$project_dir/backend/index.js"
 node --check "$project_dir/backend/mediaPreview.js"
 node --check "$project_dir/backend/videoPreview.js"
 node --check "$project_dir/backend/zipDownload.js"
+node --check "$project_dir/backend/zipWorker.js"
 npm --prefix "$project_dir/frontend" run build
 
 backup_dir="$project_dir/deploy/backups/$(date -u +%Y%m%dT%H%M%SZ)"
@@ -27,7 +28,7 @@ cp -a "$web_dir/index.html" "$backup_dir/index.html"
 # Publish new hashed assets first; preserve old assets for already-open browsers.
 cp -a "$project_dir/frontend/dist/assets/." "$web_dir/assets/"
 chmod -R a+rX "$web_dir/assets"
-pm2 restart galleryshare-api
+pm2 startOrRestart "$project_dir/backend/ecosystem.config.cjs"
 
 # Confirm the API starts before switching the public HTML to the new bundle.
 api_ready=0
@@ -43,4 +44,5 @@ fi
 install -m 0644 "$project_dir/frontend/dist/index.html" "$web_dir/.index.next.html"
 mv -f "$web_dir/.index.next.html" "$web_dir/index.html"
 curl --fail --silent --show-error --max-time 15 https://galleryshare.de/ -o /dev/null
+pm2 save
 echo "Update veröffentlicht: https://galleryshare.de (vorheriges HTML: $backup_dir/index.html)"
