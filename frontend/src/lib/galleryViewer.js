@@ -1,3 +1,5 @@
+import { t } from '../i18n/index.js'
+
 export const isGalleryVideo = name => /\.(mp4|webm|ogg|mov|m4v|mkv|avi)$/i.test(name || '')
 
 export function gallerySlides(files) {
@@ -8,7 +10,7 @@ export function gallerySlides(files) {
     poster: file.thumbnailUrl || '',
     thumbSrc: file.thumbnailUrl || '',
     downloadSrc: file.url,
-    downloadFilename: file.originalname || 'Datei',
+    downloadFilename: file.originalname || t('gallery.file'),
     alt: file.originalname || '',
     media: file
   }))
@@ -42,7 +44,7 @@ export function createGalleryVideoLoader(galleryId) {
     const state = { slide, video, status, controller: new AbortController(), timer: null }
     active = state
     video.onerror = () => {
-      if (active === state) status.textContent = 'Video konnte nicht abgespielt werden. Das Original ist über den Download-Button verfügbar.'
+      if (active === state) status.textContent = t('gallery.videoPlaybackError')
     }
     function ready(url) {
       if (active !== state) return
@@ -51,23 +53,23 @@ export function createGalleryVideoLoader(galleryId) {
       video.load()
     }
     if (slide.media.previewUrl) { ready(slide.media.previewUrl); return }
-    status.textContent = 'Video wird für die Wiedergabe vorbereitet …'
+    status.textContent = t('gallery.videoPreparing')
     async function check() {
       try {
         const response = await fetch(`/api/video-status/${galleryId}/${slide.media.id}`, { signal: state.controller.signal })
-        if (!response.ok) throw new Error('Video momentan nicht verfügbar. Das Original ist über den Download-Button verfügbar.')
+        if (!response.ok) throw new Error(`Video status: ${response.status}`)
         const data = await response.json()
         if (active !== state) return
         if (data.status === 'ready' && data.url) {
           slide.media.previewUrl = data.url
           ready(data.url)
         } else if (data.status === 'error') {
-          status.textContent = 'Video-Verarbeitung fehlgeschlagen. Erneuter Versuch in einer Minute. Das Original ist über den Download-Button verfügbar.'
+          status.textContent = t('gallery.videoProcessingError')
           state.timer = setTimeout(check, 60000)
         } else state.timer = setTimeout(check, 3000)
       } catch (error) {
         if (active === state && error.name !== 'AbortError') {
-          status.textContent = error.message
+          status.textContent = t('gallery.videoUnavailable')
           state.timer = setTimeout(check, 10000)
         }
       }

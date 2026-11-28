@@ -1,7 +1,10 @@
 import { createApp } from 'vue'
 import App from './App.vue'
 import router from './router'
+import { initializeLanguage } from './i18n/index.js'
 import './index.css' // Tailwind oder andere globale Styles
+
+initializeLanguage()
 
 createApp(App)
   .use(router)       // Router aktivieren

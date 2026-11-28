@@ -1,3 +1,5 @@
+import { t } from '../i18n/index.js'
+
 const PART_SIZE = 64 * 1024 * 1024
 const PARALLEL_PARTS = 3
 let activeParts = 0
@@ -28,7 +30,7 @@ async function api(action, data, signal) {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(data), signal
   })
-  if (!response.ok) throw new Error(`Upload-Schritt fehlgeschlagen (${response.status})`)
+  if (!response.ok) throw new Error(t('admin.uploadStep', { status: response.status }))
   return response.json()
 }
 
@@ -48,13 +50,13 @@ export async function uploadToR2(url, body, signal, onBytes, contentType) {
       }
       request.onload = () => {
         if (request.status < 200 || request.status >= 300) {
-          reject(new Error(`Upload zu R2 fehlgeschlagen (${request.status})`))
+          reject(new Error(t('admin.uploadStorage', { status: request.status })))
           return
         }
         if (reported < body.size) onBytes(body.size - reported)
         resolve(request.getResponseHeader('ETag'))
       }
-      request.onerror = () => reject(new Error('Verbindung zu R2 fehlgeschlagen'))
+      request.onerror = () => reject(new Error(t('admin.uploadConnection')))
       request.onabort = () => reject(signal.reason)
       request.onloadend = () => signal.removeEventListener('abort', abort)
       signal.addEventListener('abort', abort, { once: true })
@@ -73,7 +75,7 @@ export async function uploadToR2(url, body, signal, onBytes, contentType) {
 
 export async function uploadMultipart(file, galleryId, signal, onBytes, resume) {
   const count = Math.ceil(file.size / PART_SIZE)
-  if (count > 10_000) throw new Error('Datei überschreitet die unterstützte Upload-Größe.')
+  if (count > 10_000) throw new Error(t('admin.uploadSize'))
   const parts = new Array(count)
   let upload = resume?.record
   if (upload) {
@@ -133,7 +135,7 @@ export async function uploadMultipart(file, galleryId, signal, onBytes, resume) 
                 const value = await uploadToR2(url, chunk, requestSignal, onBytes)
                 if (!value) {
                   onBytes(-chunk.size)
-                  throw new Error('R2-CORS muss ETag freigeben (ExposeHeaders).')
+                  throw new Error(t('admin.uploadCors'))
                 }
                 return value
               } catch (error) {
@@ -188,7 +190,7 @@ export async function uploadDirect(file, galleryId, signal, onBytes, resume) {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
         body: JSON.stringify({ galleryId, filename: file.name, contentType, key })
       })
-      if (!response.ok) throw new Error(`Upload-URL konnte nicht erzeugt werden (${response.status})`)
+      if (!response.ok) throw new Error(t('admin.uploadUrl', { status: response.status }))
       const target = await response.json()
       resume.measure('signMs', performance.now() - signStarted)
       key = target.key

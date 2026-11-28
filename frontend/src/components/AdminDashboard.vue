@@ -1,21 +1,21 @@
 <template>
   <div class="page-shell min-h-screen px-4 py-6 sm:px-6 sm:py-8">
     <div class="mx-auto max-w-7xl">
+      <div class="mb-4 flex justify-end"><LanguageSelect /></div>
       <section class="glass-panel rounded-[2rem] p-6 sm:p-8">
         <div class="flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
           <div class="max-w-3xl">
-            <span class="eyebrow">Admin Bereich</span>
-            <h1 class="mt-5 text-4xl text-[var(--ink)] sm:text-5xl">Galerien verwalten, teilen und sicher wieder schließen.</h1>
+            <span class="eyebrow">{{ t('admin.label') }}</span>
+            <h1 class="mt-5 text-4xl text-[var(--ink)] sm:text-5xl">{{ t('admin.title') }}</h1>
             <p cla="mt-4 max-w-2xl text-sm leading-7 text-[var(--muted)] sm:text-base">
-              Dieser Bereich ist auf schnelle Übergabe ausgelegt: neue Galerie anlegen, Upload überwachen,
-              Link teilen und alte Inhalte bei Bedarf entfernen.
+              {{ t('admin.intro') }}
             </p>
           </div>
 
           <div cla="flex flex-col gap-3 sm:flex-row">
-            <button class="brand-button" @click="showCreateModal = true">Neue Galerie erstellen</button>
+            <button class="brand-button" @click="showCreateModal = true">{{ t('admin.create') }}</button>
             <button class="secondary-button border-red-200 text-red-700" @click="nukeEverything">
-              Alles vollständig löschen
+              {{ t('admin.deleteAll') }}
             </button>
           </div>
         </div>
@@ -23,30 +23,30 @@
 
       <section class="mt-6 grid gap-4 sm:grid-cols-3">
         <div class="soft-card rounded-[1.5rem] p-5">
-          <p class="text-xs font-bold uppercase tracking-[0.2em] text-[var(--accent-strong)]">Galerien</p>
+          <p class="text-xs font-bold uppercase tracking-[0.2em] text-[var(--accent-strong)]">{{ t('admin.galleries') }}</p>
           <p class="mt-2 text-4xl font-semibold text-[var(--ink)]">{{ galleries.length }}</p>
-          <p class="mt-1 text-sm text-[var(--muted)]">Aktive Übergaberäume im System</p>
+          <p class="mt-1 text-sm text-[var(--muted)]">{{ t('admin.activeGalleries') }}</p>
         </div>
         <div class="soft-card rounded-[1.5rem] p-5">
-          <p class="text-xs font-bold uppercase tracking-[0.2em] text-[var(--accent-strong)]">Upload</p>
+          <p class="text-xs font-bold uppercase tracking-[0.2em] text-[var(--accent-strong)]">{{ t('admin.upload') }}</p>
           <p class="mt-2 text-4xl font-semibold text-[var(--ink)]">{{ files.length }}</p>
-          <p class="mt-1 text-sm text-[var(--muted)]">Dateien aktuell in Vorbereitung</p>
+          <p class="mt-1 text-sm text-[var(--muted)]">{{ t('admin.preparingFiles') }}</p>
         </div>
         <div class="soft-card rounded-[1.5rem] p-5">
-          <p class="text-xs font-bold uppercase tracking-[0.2em] text-[var(--accent-strong)]">Status</p>
-          <p class="mt-2 text-xl font-semibold text-[var(--ink)]">{{ uploading ? 'Upload läuft' : 'Bereit' }}</p>
-          <p class="mt-1 text-sm text-[var(--muted)]">{{ uploading ? remainingTime || 'Dateien werden verarbeitet' : 'Neue Galerie kann jederzeit erstellt werden' }}</p>
+          <p class="text-xs font-bold uppercase tracking-[0.2em] text-[var(--accent-strong)]">{{ t('admin.status') }}</p>
+          <p class="mt-2 text-xl font-semibold text-[var(--ink)]">{{ uploading ? t('admin.uploading') : t('admin.ready') }}</p>
+          <p class="mt-1 text-sm text-[var(--muted)]">{{ uploading ? remainingTime || t('admin.processing') : t('admin.readyToCreate') }}</p>
         </div>
       </section>
 
       <section class="mt-8">
         <div class="mb-4 flex items-center justify-between">
-          <p class="text-sm font-semibold uppercase tracking-[0.18em] text-[var(--accent-strong)]">Galerieübersicht</p>
-          <p v-if="loading" class="text-sm text-[var(--muted)]">Lade Galerien...</p>
+          <p class="text-sm font-semibold uppercase tracking-[0.18em] text-[var(--accent-strong)]">{{ t('admin.overview') }}</p>
+          <p v-if="loading" class="text-sm text-[var(--muted)]">{{ t('admin.loadingShort') }}</p>
         </div>
 
         <div v-if="loading" class="soft-card rounded-[2rem] p-10 text-center text-[var(--muted)]">
-          Galerien werden geladen...
+          {{ t('admin.loading') }}
         </div>
 
         <div v-else-if="galleries.length" class="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3">
@@ -58,39 +58,39 @@
           >
             <div class="flex items-start justify-between gap-3">
               <div>
-                <p class="text-xs font-bold uppercase tracking-[0.18em] text-[var(--accent-strong)]">Galerie</p>
-                <h2 class="mt-2 text-3xl text-[var(--ink)]">{{ g.name || 'Ohne Titel' }}</h2>
+                <p class="text-xs font-bold uppercase tracking-[0.18em] text-[var(--accent-strong)]">{{ t('admin.gallery') }}</p>
+                <h2 class="mt-2 text-3xl text-[var(--ink)]">{{ g.name || t('admin.untitled') }}</h2>
               </div>
               <span class="rounded-full bg-[rgba(185,122,69,0.12)] px-3 py-1 text-xs font-semibold text-[var(--accent-strong)]">
-                {{ g.files.length }} Dateien
+                {{ t('admin.fileCount', { count: g.files.length }) }}
               </span>
             </div>
 
             <div class="mt-5 space-y-3 text-sm text-[var(--muted)]">
-              <p>Gültig bis: {{ formatDate(g.expiresAt) }}</p>
-              <p>Link: /gallery/{{ g.id }}</p>
+              <p>{{ t('admin.expiry', { date: formatDate(g.expiresAt) }) }}</p>
+              <p>{{ t('admin.link', { id: g.id }) }}</p>
             </div>
 
             <div class="mt-6 grid gap-3 sm:grid-cols-3">
-              <button class="secondary-button text-sm" @click="viewGallery(g.id)">Ansehen</button>
-              <button class="secondary-button text-sm" @click="shareGallery(g.id)">Teilen</button>
-              <button class="secondary-button border-red-200 text-sm text-red-700" @click="deleteGallery(g.id)">Löschen</button>
+              <button class="secondary-button text-sm" @click="viewGallery(g.id)">{{ t('admin.view') }}</button>
+              <button class="secondary-button text-sm" @click="shareGallery(g.id)">{{ t('admin.share') }}</button>
+              <button class="secondary-button border-red-200 text-sm text-red-700" @click="deleteGallery(g.id)">{{ t('admin.delete') }}</button>
             </div>
 
             <div
               v-if="deleting[g.id]"
               class="absolute inset-0 flex flex-col items-center justify-center rounded-[1.75rem] bg-[rgba(255,250,245,0.82)] backdrop-blur-sm"
             >
-              <p class="text-base font-semibold text-[var(--ink)]">Galerie wird entfernt...</p>
-              <p class="mt-1 text-sm text-[var(--muted)]">Dateien werden aus der Cloud gelöscht</p>
+              <p class="text-base font-semibold text-[var(--ink)]">{{ t('admin.deleting') }}</p>
+              <p class="mt-1 text-sm text-[var(--muted)]">{{ t('admin.deletingFiles') }}</p>
             </div>
           </article>
         </div>
 
         <div v-else class="soft-card rounded-[2rem] p-10 text-center">
-          <h2 class="text-3xl text-[var(--ink)]">Noch keine Galerien</h2>
+          <h2 class="text-3xl text-[var(--ink)]">{{ t('admin.empty') }}</h2>
           <p class="mt-3 text-sm leading-7 text-[var(--muted)]">
-            Erstellen Sie die erste Galerie, um Medien hochzuladen und direkt zu teilen.
+            {{ t('admin.emptyBody') }}
           </p>
         </div>
       </section>
@@ -107,13 +107,13 @@
       >
         <div class="flex items-start justify-between gap-4">
           <div>
-            <span class="eyebrow">Neue Galerie</span>
-            <h2 class="mt-4 text-4xl text-[var(--ink)]">Upload vorbereiten</h2>
+            <span class="eyebrow">{{ t('admin.newGallery') }}</span>
+            <h2 class="mt-4 text-4xl text-[var(--ink)]">{{ t('admin.prepareUpload') }}</h2>
           </div>
           <button
             class="flex h-10 w-10 items-center justify-center rounded-full border border-[rgba(111,78,55,0.12)] bg-white/70 text-xl text-[var(--muted)]"
             @click="showCreateModal = false"
-            aria-label="Modal schließen"
+            :aria-label="t('admin.closeDialog')"
           >
             x
           </button>
@@ -121,13 +121,13 @@
 
         <div class="mt-6 space-y-5">
           <p v-if="pendingUpload" class="text-sm text-[var(--muted)]">
-            Der Upload für „{{ pendingUpload.name }}“ ist gespeichert. Wähle dieselben Originaldateien, um fortzufahren.
+            {{ t('admin.pending', { name: pendingUpload.name }) }}
           </p>
           <p v-if="uploadError" role="alert" class="text-sm text-red-700">{{ uploadError }}</p>
           <input
             v-model="newGalleryName"
             :disabled="uploading || !!pendingUpload"
-            placeholder="Galerietitel"
+            :placeholder="t('admin.galleryTitle')"
             class="field-input"
           />
 
@@ -137,9 +137,9 @@
             :disabled="uploading"
             type="button"
           >
-            <span class="text-lg font-semibold text-[var(--ink)]">Dateien ziehen oder auswählen</span>
+            <span class="text-lg font-semibold text-[var(--ink)]">{{ t('admin.drop') }}</span>
             <span class="mt-2 max-w-md text-sm leading-6 text-[var(--muted)]">
-              Bilder und Videos können gemeinsam hochgeladen werden. Die Galerie wird danach automatisch vorbereitet.
+              {{ t('admin.dropBody') }}
             </span>
             <input
               ref="fileInput"
@@ -151,8 +151,8 @@
           </button>
 
           <div v-if="files.length" class="soft-card rounded-[1.5rem] p-5">
-            <p class="text-sm font-semibold text-[var(--ink)]">Ausgewählte Dateien: {{ files.length }}</p>
-            <p class="mt-1 text-sm text-[var(--muted)]">Gesamtgröße: {{ totalSize }} MB</p>
+            <p class="text-sm font-semibold text-[var(--ink)]">{{ t('admin.selectedCount', { count: files.length }) }}</p>
+            <p class="mt-1 text-sm text-[var(--muted)]">{{ t('admin.totalSize', { size: totalSize }) }}</p>
           </div>
 
           <div v-if="uploading" class="space-y-3">
@@ -172,21 +172,21 @@
             class="secondary-button text-red-700"
             @click="cancelUpload"
           >
-            Upload pausieren
+            {{ t('admin.pause') }}
           </button>
           <button
             v-if="!uploading"
             class="secondary-button"
             @click="showCreateModal = false"
           >
-            Schließen
+            {{ t('admin.close') }}
           </button>
           <button
             class="brand-button"
             @click="createGallery"
             :disabled="uploading || files.length === 0"
           >
-            {{ uploading ? 'Upload läuft …' : pendingUpload ? 'Upload fortsetzen' : 'Galerie hochladen' }}
+            {{ uploading ? t('admin.uploadInProgress') : pendingUpload ? t('admin.resume') : t('admin.submitUpload') }}
           </button>
         </div>
       </div>
@@ -198,16 +198,16 @@
     >
       <div class="glass-panel w-full max-w-md rounded-[2rem] p-6 sm:p-8">
         <div class="text-center">
-          <span class="eyebrow">Teilen</span>
-          <h2 class="mt-4 text-4xl text-[var(--ink)]">Galerie-Link</h2>
+          <span class="eyebrow">{{ t('admin.share') }}</span>
+          <h2 class="mt-4 text-4xl text-[var(--ink)]">{{ t('admin.galleryLink') }}</h2>
           <p class="mt-4 break-all text-sm leading-7 text-[var(--muted)]">{{ shareUrl }}</p>
           <div class="soft-card mx-auto mt-6 flex w-fit items-center justify-center rounded-[1.5rem] p-4">
-            <img :src="qrCodeUrl" alt="QR Code" class="h-44 w-44" />
+            <img :src="qrCodeUrl" :alt="t('admin.qr')" class="h-44 w-44" />
           </div>
         </div>
 
         <div class="mt-8 flex justify-center">
-          <button class="brand-button" @click="showShareModal = false">Schließen</button>
+          <button class="brand-button" @click="showShareModal = false">{{ t('admin.close') }}</button>
         </div>
       </div>
     </div>
@@ -215,6 +215,8 @@
 </template>
 
 <script setup>
+import LanguageSelect from './LanguageSelect.vue'
+import { language, t } from '../i18n/index.js'
 import { uploadMultipart, uploadDirect } from '../lib/upload.js'
 import { loadUploadSession, saveUploadSession, clearUploadSession, fileIdentity, matchUploadFiles } from '../lib/uploadSession.js'
 import { computed, onMounted, ref } from 'vue'
@@ -251,7 +253,7 @@ const fetchGalleries = async () => {
 
 const formatDate = (timestamp) => {
   const d = new Date(timestamp)
-  return d.toLocaleString()
+  return d.toLocaleString(language.value)
 }
 
 const handleFiles = (e) => {
@@ -266,14 +268,17 @@ const handleDrop = (e) => {
 
 const totalSize = computed(() => {
   const totalBytes = files.value.reduce((sum, f) => sum + f.size, 0)
-  return (totalBytes / 1024 / 1024).toFixed(2)
+  return (totalBytes / 1024 / 1024).toLocaleString(language.value, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  })
 })
 
 const updateUploadProgress = (uploadedBytes, totalBytes, startTime, recoveredBytes) => {
   uploadProgress.value = totalBytes ? Math.min(99, Math.floor(uploadedBytes / totalBytes * 100)) : 0
 
   if (uploadedBytes >= totalBytes) {
-    remainingTime.value = 'Dateien werden bestätigt …'
+    remainingTime.value = t('admin.confirmingFiles')
     return
   }
 
@@ -282,9 +287,15 @@ const updateUploadProgress = (uploadedBytes, totalBytes, startTime, recoveredByt
     const bytesPerSecond = (uploadedBytes - recoveredBytes) / elapsed
     const remainingBytes = Math.max(0, totalBytes - uploadedBytes)
     const eta = remainingBytes / bytesPerSecond
-    remainingTime.value = `Noch ${formatRemainingTime(eta)} · ${(bytesPerSecond * 8 / 1e6).toFixed(1)} Mbit/s`
+    remainingTime.value = t('admin.eta', {
+      time: formatRemainingTime(eta),
+      speed: (bytesPerSecond * 8 / 1e6).toLocaleString(language.value, {
+        minimumFractionDigits: 1,
+        maximumFractionDigits: 1
+      })
+    })
   } else {
-    remainingTime.value = 'Upload läuft...'
+    remainingTime.value = t('admin.uploadOngoing')
   }
 }
 
@@ -294,15 +305,15 @@ async function runGalleryUpload(signal) {
   let selectedFiles = [...files.value]
   if (session) {
     selectedFiles = matchUploadFiles(session.files, selectedFiles)
-    if (!selectedFiles) throw new Error('Bitte dieselben Originaldateien wie beim ersten Upload auswählen.')
+    if (!selectedFiles) throw new Error(t('admin.sameFiles'))
   } else {
-    const name = newGalleryName.value || 'Galerie'
+    const name = newGalleryName.value || t('admin.gallery')
     const response = await fetch('/api/create-gallery', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name }), signal
     })
-    if (!response.ok) throw new Error('Galerie konnte nicht erstellt werden.')
+    if (!response.ok) throw new Error(t('admin.createError'))
     const { galleryId, expiresAt } = await response.json()
     session = { galleryId, expiresAt, name, files: selectedFiles.map(file => ({ identity: fileIdentity(file) })) }
     saveUploadSession(session)
@@ -346,18 +357,18 @@ async function runGalleryUpload(signal) {
         lastModified: file.lastModified, uploadPosition
       })
     })
-    if (!registerRes.ok) throw new Error('Datei konnte nicht registriert werden.')
+    if (!registerRes.ok) throw new Error(t('admin.registerError'))
     entry.registered = true
     saveUploadSession(session)
   }, () => uploadAbortController.value?.abort())
 
-  remainingTime.value = 'Galerie wird abgeschlossen …'
+  remainingTime.value = t('admin.finalizing')
   const finalizeRes = await fetch('/api/finalize-gallery', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' }, signal,
     body: JSON.stringify({ galleryId, fileCount: selectedFiles.length })
   })
-  if (!finalizeRes.ok) throw new Error('Dateien hochgeladen, aber die ZIP-Erstellung konnte nicht gestartet werden.')
+  if (!finalizeRes.ok) throw new Error(t('admin.finalizeError'))
 
   const durationMs = Date.now() - startTime
   console.info('GalleryShare Upload', {
@@ -366,7 +377,7 @@ async function runGalleryUpload(signal) {
   clearUploadSession()
   pendingUpload.value = null
   uploadProgress.value = 100
-  remainingTime.value = 'Fertig'
+  remainingTime.value = t('admin.done')
   showCreateModal.value = false
   newGalleryName.value = ''
   files.value = []
@@ -379,14 +390,14 @@ const createGallery = async () => {
   uploading.value = true
   uploadError.value = ''
   uploadProgress.value = 0
-  remainingTime.value = 'Startet …'
+  remainingTime.value = t('admin.starting')
   uploadAbortController.value = new AbortController()
   const { signal } = uploadAbortController.value
 
   try {
     if (navigator.locks) {
       await navigator.locks.request('galleryshare-upload', { ifAvailable: true }, async lock => {
-        if (!lock) throw new Error('Der Upload läuft bereits in einem anderen Tab.')
+        if (!lock) throw new Error(t('admin.otherTab'))
         await runGalleryUpload(signal)
       })
     } else {
@@ -394,8 +405,8 @@ const createGallery = async () => {
     }
   } catch (error) {
     uploadError.value = error.name === 'AbortError'
-      ? 'Upload pausiert. Der bestätigte Fortschritt bleibt gespeichert.'
-      : error.message || 'Upload fehlgeschlagen.'
+      ? t('admin.paused')
+      : error.message || t('admin.uploadError')
   } finally {
     uploading.value = false
     uploadAbortController.value = null
@@ -411,16 +422,16 @@ const deleteGallery = async (id) => {
   try {
     const res = await fetch(`/api/admin/gallery/${id}`, { method: 'DELETE' })
     if (!res.ok) {
-      const result = await res.json().catch(() => null)
-      throw new Error(result?.error || 'Fehler beim Löschen')
+      alert(t('admin.deleteIncomplete'))
+      return
     }
     galleries.value = galleries.value.filter((g) => g.id !== id)
     if (pendingUpload.value?.galleryId === id) {
       clearUploadSession()
       pendingUpload.value = null
     }
-  } catch (err) {
-    alert(err.message || 'Fehler beim Löschen')
+  } catch {
+    alert(t('admin.deleteError'))
   } finally {
     deleting.value = { ...deleting.value, [id]: false }
   }
@@ -439,7 +450,7 @@ const shareGallery = (id) => {
 }
 
 const nukeEverything = async () => {
-  const typed = prompt('Tippe DELETE_EVERYTHING um ALLES zu löschen:')
+  const typed = prompt(t('admin.confirmDeleteAll'))
   if (typed !== 'DELETE_EVERYTHING') return
 
   try {
@@ -452,24 +463,23 @@ const nukeEverything = async () => {
       body: JSON.stringify({ confirm: 'DELETE_EVERYTHING' })
     })
 
-    const json = await res.json()
-
     if (!res.ok) {
-      alert(`Fehler: ${json.error || 'unknown'}`)
+      alert(t('admin.deleteAllError'))
       return
     }
 
-    alert(`Fertig. R2 gelöscht: ${json.r2Deleted}, Bunny ZIPs gelöscht: ${json.bunnyDeleted}, DB geleert.`)
+    const json = await res.json()
+    alert(t('admin.deletedAll', { r2: json.r2Deleted, bunny: json.bunnyDeleted }))
     await fetchGalleries()
   } catch (e) {
     console.error(e)
-    alert('Netzwerkfehler')
+    alert(t('admin.networkError'))
   }
 }
 
 onMounted(() => {
   try { pendingUpload.value = loadUploadSession() }
-  catch { uploadError.value = 'Der Browser konnte den gespeicherten Upload nicht laden.' }
+  catch { uploadError.value = t('admin.resumeError') }
   fetchGalleries()
 })
 
@@ -494,16 +504,16 @@ function formatRemainingTime(seconds) {
   const safeSeconds = Math.max(0, Math.ceil(seconds))
 
   if (safeSeconds < 60) {
-    return `${safeSeconds} Sekunden`
+    return t('admin.seconds', { seconds: safeSeconds })
   }
 
   const minutes = Math.floor(safeSeconds / 60)
   const remainingSeconds = safeSeconds % 60
 
   if (remainingSeconds === 0) {
-    return `${minutes} Min`
+    return t('admin.minutes', { minutes })
   }
 
-  return `${minutes} Min ${remainingSeconds} Sek`
+  return t('admin.minutesSeconds', { minutes, seconds: remainingSeconds })
 }
 </script>

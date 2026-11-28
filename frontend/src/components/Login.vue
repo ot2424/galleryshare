@@ -1,21 +1,23 @@
 <template>
   <div class="rounded-[1.6rem] bg-[rgba(255,251,247,0.86)] p-6 sm:p-7">
-    <span class="eyebrow">Admin Login</span>
-    <h1 class="mt-5 text-4xl text-[var(--ink)]">Willkommen zurück</h1>
+    <span class="eyebrow">{{ t('login.label') }}</span>
+    <h1 class="mt-5 text-4xl text-[var(--ink)]">{{ t('login.title') }}</h1>
     <p class="mt-3 text-sm leading-7 text-[var(--muted)]">
-      Melden Sie sich an, um neue Galerien hochzuladen, Links zu teilen und bestehende Inhalte zu verwalten.
+      {{ t('login.intro') }}
     </p>
+
+    <LanguageSelect class="mt-4" />
 
     <div class="mt-6 space-y-4">
       <input
         v-model="username"
-        placeholder="Benutzername"
+        :placeholder="t('login.username')"
         class="field-input"
       />
       <input
         v-model="password"
         type="password"
-        placeholder="Passwort"
+        :placeholder="t('login.password')"
         class="field-input"
       />
     </div>
@@ -25,12 +27,14 @@
       @click="login"
       :disabled="loading"
     >
-      {{ loading ? 'Einloggen...' : 'Login öffnen' }}
+      {{ loading ? t('login.signingIn') : t('login.submit') }}
     </button>
   </div>
 </template>
 
 <script setup>
+import LanguageSelect from './LanguageSelect.vue'
+import { t } from '../i18n/index.js'
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 
@@ -59,10 +63,10 @@ const login = async () => {
       emit('loginSuccess')
       router.push('/admin')
     } else {
-      alert('Login fehlgeschlagen. Bitte überprüfen Sie Ihre Daten.')
+      alert(t('login.invalid'))
     }
   } catch (err) {
-    alert('Serverfehler beim Login.')
+    alert(t('login.serverError'))
   } finally {
     loading.value = false
   }
