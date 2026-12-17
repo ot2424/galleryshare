@@ -308,3 +308,20 @@ kontrolliert die Signatur und Antwort-Header, nicht die CRC aller ZIP-Einträge.
 Die Download-Route liest nur einen kleinen Anfang des Streams und puffert
 kein vollständiges Archiv. CDN und Storage werden in den Tests simuliert;
 eine Produktionsprüfung benötigt Netzwerkzugriff auf beide Dienste.
+
+## Ausgehender Server-Traffic im Admin-Dashboard
+
+Die API liest unter Linux jede Minute den Zähler `tx_bytes` der Schnittstelle mit der bevorzugten IPv4-Standardroute. Sie speichert den letzten Stand und die Summe pro UTC-Kalendermonat in SQLite. Die Messung läuft auch bei geschlossenem Dashboard. Nach einem API-Neustart oder nach 24 Stunden ist für `/api/admin/traffic` eine erneute Anmeldung erforderlich.
+
+Optionale Werte in der `.env` im Projektstamm vor dem ersten Start der neuen Version setzen. Das Beispiel nimmt 0,00772047 TB laut Anbieter zum Messbeginn im Dezember 2026 an. Die letzten beiden Zeilen nur mit dem tatsächlichen Monat und Verbrauch übernehmen.
+
+```dotenv
+TRAFFIC_LIMIT_TB=20
+# TRAFFIC_INTERFACE=ens3
+TRAFFIC_START_MONTH=2026-12
+TRAFFIC_START_TB=0.00772047
+```
+
+Der Startwert gilt einmalig beim ersten Messpunkt des angegebenen Monats. Ohne ihn beginnt die Anzeige bei null. Ein TB entspricht 10¹² Bytes. Ab 80 % warnt das Dashboard, ab 100 % zeigt es den Mehrverbrauch an. Es gibt keine automatische Sperre oder externe Benachrichtigung.
+
+Bei mehreren Netzwerkkarten, VPN oder IPv6 die öffentliche Schnittstelle mit `TRAFFIC_INTERFACE` festlegen. Im Container zählt die sichtbare Schnittstelle des Containers. Alle Dienste auf der Schnittstelle zählen mit, direkte Downloads von R2 und Bunny zum Browser bleiben außen vor. Am Monatswechsel wird das Messintervall zeitanteilig aufgeteilt. Bei Serverneustarts kann Traffic seit der letzten Messung fehlen. Für die Abrechnung gilt der Anbieterwert.

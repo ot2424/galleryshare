@@ -1,4 +1,13 @@
 export default {
+  "traffic": {
+    "title": "Outbound server traffic",
+    "login": "Sign in again to view traffic",
+    "error": "Traffic measurement unavailable",
+    "over": "Limit reached · {amount} over",
+    "warning": "Warning · only {amount} left",
+    "left": "{amount} left",
+    "times": "Monitoring since {start} · Updated {end}"
+  },
   "home": {
     "tagline": "Private galleries for modern events",
     "start": "Home",

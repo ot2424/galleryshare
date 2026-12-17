@@ -1,4 +1,13 @@
 export default {
+  "traffic": {
+    "title": "Giden sunucu trafiği",
+    "login": "Trafiği görmek için yeniden giriş yapın",
+    "error": "Trafik ölçümü kullanılamıyor",
+    "over": "Limite ulaşıldı · {amount} aşım",
+    "warning": "Uyarı · yalnızca {amount} kaldı",
+    "left": "{amount} kaldı",
+    "times": "Ölçüm başlangıcı {start} · Son güncelleme {end}"
+  },
   "home": {
     "tagline": "Modern etkinlikler için özel galeriler",
     "start": "Ana sayfa",

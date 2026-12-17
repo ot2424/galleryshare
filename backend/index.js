@@ -6,7 +6,8 @@ import initDb from "./database.js";
 import uploadStreamRouter from "./uploadStreamRouter.js";
 import { rm } from "node:fs/promises";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
+import { monitorTraffic } from "./traffic.js";
+import { randomUUID, createHmac } from "node:crypto";
 import { beginMultipart, signMultipartPart, finishMultipart, cancelMultipart, listMultipartParts, headR2Object } from "./r2.js";
 import { openZipDownload } from "./zipDownload.js";
 import { pipeline } from "node:stream/promises";
@@ -43,6 +44,23 @@ app.use("/api/upload", uploadStreamRouter);
 const start = async () => {
   db = await initDb();
 
+  const traffic = monitorTraffic(db);
+  void traffic.update();
+  setInterval(traffic.update, 60000).unref();
+
+  const sessionKey = randomUUID();
+  const sign = expiry => createHmac("sha256", sessionKey).update(String(expiry)).digest("hex");
+  app.get("/api/admin/traffic", (req, res) => {
+    res.set("Cache-Control", "no-store");
+    const token = req.headers.cookie?.match(/(?:^|;\s*)trafficSession=(\d+)\.([a-f0-9]{64})(?:;|$)/);
+    if (!token || Number(token[1]) <= Date.now() || token[2] !== sign(token[1])) {
+      return res.sendStatus(401);
+    }
+    const data = traffic.get();
+    if (!data) return res.sendStatus(503);
+    res.json(data);
+  });
+
   // ------------------------------------------------------
   // LOGIN
   // ------------------------------------------------------
@@ -50,6 +68,12 @@ const start = async () => {
     const { username, password } = req.body;
 
     if (username === (process.env.ADMIN_USERNAME || "admin") && process.env.ADMIN_PASSWORD && password === process.env.ADMIN_PASSWORD) {
+      const maxAge = 24 * 60 * 60 * 1000;
+      const expiry = Date.now() + maxAge;
+      res.cookie("trafficSession", expiry + "." + sign(expiry), {
+        httpOnly: true, sameSite: "strict", path: "/api/admin/traffic", maxAge,
+        secure: req.secure || req.get("x-forwarded-proto") === "https"
+      });
       return res.json({ success: true });
     }
 

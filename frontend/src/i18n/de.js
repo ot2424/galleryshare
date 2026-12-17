@@ -1,4 +1,13 @@
 export default {
+  "traffic": {
+    "title": "Ausgehender Server-Traffic",
+    "login": "Für die Traffic-Anzeige erneut anmelden",
+    "error": "Traffic-Messung nicht verfügbar",
+    "over": "Limit erreicht · {amount} darüber",
+    "warning": "Warnung · nur noch {amount} verfügbar",
+    "left": "{amount} verfügbar",
+    "times": "Messung seit {start} · Stand {end}"
+  },
   "home": {
     "tagline": "Private Galerien für moderne Events",
     "start": "Start",

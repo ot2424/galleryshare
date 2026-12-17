@@ -21,6 +21,8 @@
         </div>
       </section>
 
+      <TrafficPanel />
+
       <section class="mt-6 grid gap-4 sm:grid-cols-3">
         <div class="soft-card rounded-[1.5rem] p-5">
           <p class="text-xs font-bold uppercase tracking-[0.2em] text-[var(--accent-strong)]">{{ t('admin.galleries') }}</p>
@@ -215,6 +217,7 @@
 </template>
 
 <script setup>
+import TrafficPanel from './TrafficPanel.vue'
 import LanguageSelect from './LanguageSelect.vue'
 import { language, t } from '../i18n/index.js'
 import { uploadMultipart, uploadDirect } from '../lib/upload.js'
