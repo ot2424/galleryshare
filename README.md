@@ -311,7 +311,7 @@ eine Produktionsprüfung benötigt Netzwerkzugriff auf beide Dienste.
 
 ## Ausgehender Server-Traffic im Admin-Dashboard
 
-Die API liest unter Linux jede Minute den Zähler `tx_bytes` der Schnittstelle mit der bevorzugten IPv4-Standardroute. Sie speichert den letzten Stand und die Summe pro UTC-Kalendermonat in SQLite. Die Messung läuft auch bei geschlossenem Dashboard. Nach einem API-Neustart oder nach 24 Stunden ist für `/api/admin/traffic` eine erneute Anmeldung erforderlich.
+Die API liest unter Linux alle fünf Sekunden den Zähler `tx_bytes` der Schnittstelle mit der bevorzugten IPv4-Standardroute. Sie speichert den letzten Stand und die Summe pro UTC-Kalendermonat in SQLite. Die Messung läuft auch bei geschlossenem Dashboard. Nach einem API-Neustart oder nach 24 Stunden ist für `/api/admin/traffic` eine erneute Anmeldung erforderlich.
 
 Optionale Werte in der `.env` im Projektstamm vor dem ersten Start der neuen Version setzen. Das Beispiel nimmt 0,00772047 TB laut Anbieter zum Messbeginn im Dezember 2026 an. Die letzten beiden Zeilen nur mit dem tatsächlichen Monat und Verbrauch übernehmen.
 
@@ -322,6 +322,8 @@ TRAFFIC_START_MONTH=2026-12
 TRAFFIC_START_TB=0.00772047
 ```
 
-Der Startwert gilt einmalig beim ersten Messpunkt des angegebenen Monats. Ohne ihn beginnt die Anzeige bei null. Ein TB entspricht 10¹² Bytes. Ab 80 % warnt das Dashboard, ab 100 % zeigt es den Mehrverbrauch an. Es gibt keine automatische Sperre oder externe Benachrichtigung.
+Der Startwert gilt einmalig beim ersten Messpunkt des angegebenen Monats. Ohne ihn beginnt die Anzeige bei null. Ein TB entspricht 10¹² Bytes. Ab 80 % warnt das Dashboard. Bei 95 % des Limits (maximal 19 TB) sperrt GalleryShare die Galerie-API mit HTTP 503 und bricht laufende API-Transfers und serverseitige R2-Uploads ab. Login, Traffic-Anzeige, Admin-Liste und Löschen bleiben erreichbar. Der ZIP-Worker prüft alle zwei Sekunden den gespeicherten Stand und nimmt pausierte Aufträge nach Freigabe wieder auf. Fehlende oder mehr als 15 Sekunden alte Messwerte sperren ebenfalls. Eine frische Messung unterhalb der Schwelle gibt die API wieder frei, normalerweise zum UTC-Monatswechsel.
+
+Vor dem ersten Start den aktuellen Anbieterstand übernehmen. Ein alter Startwert unterschätzt den Verbrauch. Die Sperre garantiert keine Obergrenze für den Server. Andere Dienste, Nginx, bereits ausgestellte Direktlinks, gepufferte Daten und Unterschiede zur Anbieterabrechnung bleiben außerhalb ihrer Kontrolle. Für eine verbindliche Obergrenze eine anbieterseitige Sperre einrichten.
 
 Bei mehreren Netzwerkkarten, VPN oder IPv6 die öffentliche Schnittstelle mit `TRAFFIC_INTERFACE` festlegen. Im Container zählt die sichtbare Schnittstelle des Containers. Alle Dienste auf der Schnittstelle zählen mit, direkte Downloads von R2 und Bunny zum Browser bleiben außen vor. Am Monatswechsel wird das Messintervall zeitanteilig aufgeteilt. Bei Serverneustarts kann Traffic seit der letzten Messung fehlen. Für die Abrechnung gilt der Anbieterwert.

@@ -33,7 +33,7 @@ pm2 startOrRestart "$project_dir/backend/ecosystem.config.cjs"
 # Confirm the API starts before switching the public HTML to the new bundle.
 api_ready=0
 for attempt in {1..15}; do
-  status="$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://127.0.0.1:3000/api/gallery/deploy-check-nonexistent || true)"
+  status="$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://127.0.0.1:3000/api/admin/traffic || true)"
   if [ "$status" = 404 ]; then api_ready=1; break; fi
   sleep 1
 done

@@ -1,5 +1,7 @@
 export default {
   "traffic": {
+    "stop": "Automatische Transfersperre ab {amount}",
+    "blocked": "Transfers gesperrt",
     "title": "Ausgehender Server-Traffic",
     "login": "Für die Traffic-Anzeige erneut anmelden",
     "error": "Traffic-Messung nicht verfügbar",

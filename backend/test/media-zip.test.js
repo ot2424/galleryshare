@@ -104,6 +104,8 @@ test('the actual R2 adapter accepts an Archiver stream', async () => {
 });
 
 test('existing originals get small cached image variants', async () => {
+  const { trafficGuard } = await import('../traffic.js');
+  trafficGuard.refresh({ at: Date.now(), bytes: 0, stopBytes: 19e12 });
   const inserted = await db.run('INSERT INTO files (galleryId, filename, originalname) VALUES (?, ?, ?)', [id, `${id}/photo.jpg`, 'photo.jpg']);
   const file = await db.get('SELECT * FROM files WHERE id = ?', [inserted.lastID]);
   const first = ensurePreview(db, file);

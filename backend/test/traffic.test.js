@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { open } from 'sqlite'
 import sqlite3 from 'sqlite3'
-import { accumulate, defaultDevice, monitorTraffic } from '../traffic.js'
+import { accumulate, createTrafficGuard, defaultDevice, monitorTraffic } from '../traffic.js'
 
 const first = { device: 'eth0', boot: 'a', tx: '9007199254740992', at: Date.parse('2026-12-31T23:59:30Z') }
 
@@ -27,6 +27,37 @@ test('restart resumes from SQLite without counting old traffic twice', async () 
     await resumed.update()
     assert.equal(resumed.get().bytes, initial.get().bytes + 1)
     assert.equal(resumed.get().tx, undefined)
+  } finally {
+    await db.close()
+  }
+})
+
+test('guard stops active transfers at 19 TB and resumes on fresh monthly reading', async () => {
+  const db = await open({ filename: ':memory:', driver: sqlite3.Database })
+  try {
+    const guard = createTrafficGuard()
+    assert.equal(guard.blocked(), true)
+    const monitor = monitorTraffic(db, async () => first)
+    await monitor.update()
+    const { stopBytes } = monitor.get()
+    assert.equal(stopBytes, 19e12)
+    const refresh = bytes => guard.refresh({ at: Date.now(), bytes, stopBytes })
+    refresh(stopBytes - 1)
+    let cancelled = 0
+    guard.track(() => cancelled++)
+    const release = guard.track(() => cancelled++)
+    release()
+    refresh(stopBytes)
+    refresh(stopBytes + 1)
+    assert.equal(cancelled, 1)
+    assert.throws(() => guard.track(() => {}), /paused/)
+    const next = accumulate({ ...first, month: '2026-12', bytes: stopBytes },
+      { ...first, at: first.at + 60000 }, {})
+    refresh(next.bytes)
+    assert.equal(guard.blocked(), false)
+    assert.equal(guard.blocked(Date.now() + 16000), true)
+    guard.refresh(null)
+    assert.equal(guard.blocked(), true)
   } finally {
     await db.close()
   }

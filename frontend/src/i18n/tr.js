@@ -1,5 +1,7 @@
 export default {
   "traffic": {
+    "stop": "Aktarımlar {amount} seviyesinde duraklatılır",
+    "blocked": "Aktarımlar duraklatıldı",
     "title": "Giden sunucu trafiği",
     "login": "Trafiği görmek için yeniden giriş yapın",
     "error": "Trafik ölçümü kullanılamıyor",

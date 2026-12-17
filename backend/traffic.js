@@ -43,14 +43,15 @@ export function monitorTraffic(db, sampleNetwork = sample) {
     if (busy) return
     busy = true
     try {
-      const limitTB = Number(process.env.TRAFFIC_LIMIT_TB || 20)
+      const limitTB = Math.min(20, Number(process.env.TRAFFIC_LIMIT_TB || 20))
       if (!Number.isFinite(limitTB) || limitTB <= 0) throw Error('Invalid TRAFFIC_LIMIT_TB')
       await db.exec('CREATE TABLE IF NOT EXISTS traffic (month TEXT PRIMARY KEY, state TEXT NOT NULL)')
       const row = await db.get('SELECT state FROM traffic ORDER BY month DESC LIMIT 1')
       const next = accumulate(row && JSON.parse(row.state), await sampleNetwork())
+      next.stopBytes = Math.floor(limitTB * TB * 0.95)
       await db.run('INSERT OR REPLACE INTO traffic VALUES (?, ?)', next.month, JSON.stringify(next))
       const { month, device, bytes, since, at } = next
-      snapshot = { month, device, bytes, since, at, limitTB }
+      snapshot = { month, device, bytes, since, at, limitTB, stopBytes: next.stopBytes }
     } catch (error) {
       snapshot = null
       console.error('Traffic monitoring:', error.message)
@@ -60,3 +61,35 @@ export function monitorTraffic(db, sampleNetwork = sample) {
   }
   return { update, get: () => snapshot }
 }
+
+// Each process keeps its own cancellation callbacks. Only the API writes SQLite.
+export function createTrafficGuard() {
+  let state = null
+  const active = new Set()
+  function blocked(now = Date.now()) {
+    return !state || !Number.isFinite(state.at) || state.at > now ||
+      now - state.at > 15000 || !(state.bytes >= 0 && state.bytes < state.stopBytes)
+  }
+  function refresh(next) {
+    state = next
+    if (blocked()) {
+      for (const cancel of active) cancel()
+      active.clear()
+    }
+  }
+  function track(cancel) {
+    if (blocked()) throw Error('Traffic paused')
+    active.add(cancel)
+    return () => active.delete(cancel)
+  }
+  function middleware(req, res, next) {
+    if (blocked()) {
+      return res.set('Cache-Control', 'no-store').status(503).json({ error: 'Traffic paused' })
+    }
+    res.once('close', track(() => res.destroy()))
+    next()
+  }
+  return { blocked, refresh, track, middleware }
+}
+
+export const trafficGuard = createTrafficGuard()

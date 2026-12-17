@@ -4,6 +4,8 @@
     <RouterLink v-if="error === 401" class="underline" to="/login">{{ t('traffic.login') }}</RouterLink>
     <p v-else-if="error" role="alert">{{ t('traffic.error') }}</p>
     <template v-else-if="data">
+      <p v-if="data.blocked" role="alert" class="text-red-700 font-semibold">{{ t('traffic.blocked') }}</p>
+      <p v-else>{{ t('traffic.stop', { amount: volume(data.stopBytes) }) }}</p>
       <div class="mt-3 flex flex-wrap items-baseline justify-between gap-2">
         <p class="text-2xl font-semibold">{{ volume(data.bytes) }} / {{ volume(limit) }} · {{ percent }}</p>
         <p role="status" class="font-semibold" :class="tone">
@@ -31,7 +33,7 @@ const error = ref(null)
 const limit = computed(() => data.value.limitTB * 1e12)
 const ratio = computed(() => data.value.bytes / limit.value)
 const percent = computed(() => ratio.value.toLocaleString(language.value, { style: 'percent', maximumFractionDigits: 2 }))
-const tone = computed(() => ratio.value >= 1 ? 'text-red-700' : ratio.value >= 0.8 ? 'text-amber-700' : 'text-emerald-700')
+const tone = computed(() => data.value.blocked ? 'text-red-700' : ratio.value >= 0.8 ? 'text-amber-700' : 'text-emerald-700')
 function volume(bytes) {
   const unit = bytes >= 1e12 ? 4 : bytes >= 1e9 ? 3 : bytes >= 1e6 ? 2 : bytes >= 1e3 ? 1 : 0
   return (bytes / 1000 ** unit).toLocaleString(language.value, { maximumFractionDigits: 3 }) + ' ' + ['B', 'kB', 'MB', 'GB', 'TB'][unit]
@@ -56,7 +58,7 @@ async function refresh() {
 }
 onMounted(() => {
   refresh()
-  timer = setInterval(refresh, 60000)
+  timer = setInterval(refresh, 10000)
 })
 onUnmounted(() => clearInterval(timer))
 </script>

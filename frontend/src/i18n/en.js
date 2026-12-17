@@ -1,5 +1,7 @@
 export default {
   "traffic": {
+    "stop": "Transfers pause automatically at {amount}",
+    "blocked": "Transfers paused",
     "title": "Outbound server traffic",
     "login": "Sign in again to view traffic",
     "error": "Traffic measurement unavailable",

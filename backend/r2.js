@@ -1,5 +1,6 @@
 // backend/r2.js
 import "./env.js";
+import { trafficGuard } from "./traffic.js";
 import { PassThrough } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
@@ -107,7 +108,7 @@ export async function listMultipartParts(key, uploadId) {
   return parts;
 }
 
-export async function uploadGalleryZip(galleryId, stream) {
+export async function uploadGalleryZip(galleryId, stream, guard) {
   // Archiver uses readable-stream. The AWS SDK expects a native Node stream.
   const body = new PassThrough();
   const upload = new Upload({
@@ -122,6 +123,10 @@ export async function uploadGalleryZip(galleryId, stream) {
     partSize: 64 * 1024 * 1024,
     queueSize: 2
   });
+  const release = guard?.track(() => {
+    stream.destroy(new Error("Traffic paused"));
+    void upload.abort();
+  });
   const pipe = pipeline(stream, body);
   const done = upload.done();
   try {
@@ -130,6 +135,8 @@ export async function uploadGalleryZip(galleryId, stream) {
     body.destroy(error);
     await Promise.allSettled([pipe, done]);
     throw error;
+  } finally {
+    release?.();
   }
 }
 
@@ -182,7 +189,12 @@ export async function uploadFileStreamSafe(stream, key, contentType = "applicati
     }
   });
 
-  await uploader.done();
+  const release = trafficGuard.track(() => { void uploader.abort(); });
+  try {
+    await uploader.done();
+  } finally {
+    release();
+  }
   console.log(`✅ [R2] Upload vollständig → ${key}`);
 }
 

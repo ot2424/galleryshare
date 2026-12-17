@@ -6,7 +6,7 @@ import initDb from "./database.js";
 import uploadStreamRouter from "./uploadStreamRouter.js";
 import { rm } from "node:fs/promises";
 import path from "node:path";
-import { monitorTraffic } from "./traffic.js";
+import { monitorTraffic, trafficGuard } from "./traffic.js";
 import { randomUUID, createHmac } from "node:crypto";
 import { beginMultipart, signMultipartPart, finishMultipart, cancelMultipart, listMultipartParts, headR2Object } from "./r2.js";
 import { openZipDownload } from "./zipDownload.js";
@@ -37,16 +37,21 @@ app.use(cors());
 // Wichtig: JSON Parser
 app.use(express.json({ limit: "1mb" }));
 
-// Danach: Upload-Route (multipart)
-app.use("/api/upload", uploadStreamRouter);
-//app.use(express.json());
+
 
 const start = async () => {
   db = await initDb();
 
   const traffic = monitorTraffic(db);
-  void traffic.update();
-  setInterval(traffic.update, 60000).unref();
+  async function measure() {
+    await traffic.update();
+    trafficGuard.refresh(traffic.get());
+  }
+  await measure();
+  setInterval(measure, 5000).unref();
+  setInterval(() => {
+    if (trafficGuard.blocked()) trafficGuard.refresh(null);
+  }, 1000).unref();
 
   const sessionKey = randomUUID();
   const sign = expiry => createHmac("sha256", sessionKey).update(String(expiry)).digest("hex");
@@ -58,7 +63,7 @@ const start = async () => {
     }
     const data = traffic.get();
     if (!data) return res.sendStatus(503);
-    res.json(data);
+    res.json({ ...data, blocked: trafficGuard.blocked() });
   });
 
   // ------------------------------------------------------
@@ -81,6 +86,13 @@ const start = async () => {
   });
 
   // ------------------------------------------------------
+  // Keep login, monitoring and gallery administration available.
+  app.use("/api", (req, res, next) => {
+    if (req.path === "/admin/galleries" || req.method === "DELETE") return next();
+    return trafficGuard.middleware(req, res, next);
+  });
+  app.use("/api/upload", uploadStreamRouter);
+
   // GALERIE ERSTELLEN
   // ------------------------------------------------------
   app.post("/api/create-gallery", async (req, res) => {

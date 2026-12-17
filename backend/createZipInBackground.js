@@ -1,11 +1,12 @@
+import { trafficGuard } from "./traffic.js";
 import archiver from "archiver";
 import { once } from "node:events";
 import initDb from "./database.js";
 import { getStreamFromR2, uploadGalleryZip, deleteFromR2, galleryZipKey } from "./r2.js";
 
-export default createZipBuilder({ initDb, getStreamFromR2, uploadGalleryZip, removeZip: id => deleteFromR2(galleryZipKey(id)) });
+export default createZipBuilder({ initDb, getStreamFromR2, uploadGalleryZip, guard: trafficGuard, removeZip: id => deleteFromR2(galleryZipKey(id)) });
 
-export function createZipBuilder({ initDb, getStreamFromR2, uploadGalleryZip, removeZip }) {
+export function createZipBuilder({ initDb, getStreamFromR2, uploadGalleryZip, guard, removeZip }) {
   const jobs = new Map();
   let queue = Promise.resolve();
 
@@ -39,7 +40,7 @@ export function createZipBuilder({ initDb, getStreamFromR2, uploadGalleryZip, re
       archive = archiver("zip", { store: true, forceZip64: true });
       archive.on("error", error => controller.abort(error));
       archive.on("warning", error => archive.destroy(error));
-      upload = uploadGalleryZip(galleryId, archive).catch(error => {
+      upload = uploadGalleryZip(galleryId, archive, guard).catch(error => {
         controller.abort(error);
         archive.destroy(error);
         throw error;
@@ -88,6 +89,10 @@ export function createZipBuilder({ initDb, getStreamFromR2, uploadGalleryZip, re
       archive?.abort();
       archive?.destroy(error);
       await upload?.catch(() => {});
+      if (guard?.blocked()) {
+        await db.run("UPDATE galleries SET zipProgress = 0 WHERE id = ?", [galleryId]);
+        return;
+      }
       await db.run(
         `UPDATE galleries SET zipError = ?, zipReady = 0, zipProgress = 0,
          zipAttempts = zipAttempts + 1, zipNextAttempt = ? WHERE id = ?`,
